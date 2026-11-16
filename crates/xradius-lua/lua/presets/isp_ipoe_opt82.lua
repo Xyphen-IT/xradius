@@ -1,0 +1,11 @@
+-- Preset "isp-ipoe-opt82": IPoE subscribers identified by DHCP Option 82 (the BNG sends
+-- ADSL-Agent-Circuit-Id / -Remote-Id), no password.
+--
+--   [policy.ipoe]
+--   preset = "isp-ipoe-opt82"
+--   db = "billing"
+--   subscriber_query = "SELECT * FROM lines WHERE circuit_id = $1"
+--   line_id = "circuit"          # circuit | remote | both ("circuit|remote")
+--   mac_fallback = true          # use the MAC when no line ID was sent
+--   unknown = { pool = "unregistered", rate_up = 512, rate_down = 512 }   # else reject
+return require("isp").preset("ipoe", { line_id = true, mac_fallback = true, unknown = true })

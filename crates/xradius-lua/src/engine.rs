@@ -84,6 +84,7 @@ enum Source {
 
 #[derive(Debug)]
 struct FactoryInner {
+    pg: crate::pg::PgConfigs,
     settings: LuaSettings,
     policies: Vec<(String, Source)>,
     deadline: Duration,
@@ -114,6 +115,13 @@ impl LuaPolicyFactory {
             Some(d) => d,
             None => cfg.server.state_dir.clone(),
         });
+        let mut pg = std::collections::BTreeMap::new();
+        for (name, table) in &cfg.pg {
+            let t = stdlib::resolve_files(table, &cfg.base_dir)
+                .map_err(|e| format!("[pg.{name}]: {e}"))?;
+            let s: crate::pg::PgSettings = t.try_into().map_err(|e| format!("[pg.{name}]: {e}"))?;
+            pg.insert(name.clone(), s);
+        }
         let mut dirs = settings.path.clone();
         dirs.push(cfg.base_dir.clone());
         let mut policies = Vec::new();
@@ -157,6 +165,7 @@ impl LuaPolicyFactory {
         }
         Ok(Self {
             inner: Arc::new(FactoryInner {
+                pg: crate::pg::PgConfigs(Arc::new(pg)),
                 settings,
                 policies,
                 deadline: Duration::from_millis(cfg.server.deadline_ms),
@@ -166,6 +175,10 @@ impl LuaPolicyFactory {
 
     pub(crate) fn settings(&self) -> &LuaSettings {
         &self.inner.settings
+    }
+
+    pub(crate) fn pg_configs(&self) -> crate::pg::PgConfigs {
+        self.inner.pg.clone()
     }
 
     pub fn policy_names(&self) -> Vec<String> {
@@ -322,6 +335,8 @@ impl Vm {
         lua.set_memory_limit(inner.settings.memory_limit_mb.saturating_mul(1024 * 1024))?;
         lua.set_app_data(Phase::Loading);
         lua.set_app_data(crate::cache::StateDir(inner.settings.state_dir.clone()));
+        lua.set_app_data(inner.pg.clone());
+        lua.set_app_data(crate::pg::ValidateSql(worker == 0));
         stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
 
         let require: Function = lua.globals().get("require")?;

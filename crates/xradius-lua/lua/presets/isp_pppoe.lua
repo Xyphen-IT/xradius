@@ -1,0 +1,12 @@
+-- Preset "isp-pppoe": PPPoE subscribers (PAP/CHAP) from SQL or REST, rendered per BNG
+-- vendor (client nas_type: mikrotik, juniper, cisco, nokia, huawei, accel-ppp).
+--
+--   [policy.ppp]
+--   preset = "isp-pppoe"
+--   db = "billing"
+--   subscriber_query = "SELECT password, enabled, rate_up, rate_down, pool FROM subscribers WHERE username = $1"
+--   suspended = { pool = "walled-garden", rate_up = 256, rate_down = 256 }
+--   ippool_db = "radius"        # allocate `pool` here instead of sending Framed-Pool
+--   accounting_db = "radius"    # radacct
+--   simultaneous_use = 1
+return require("isp").preset("pppoe")

@@ -20,6 +20,21 @@ const BUILTINS: &[(&str, &str)] = &[
         "presets.static_mab",
         include_str!("../lua/presets/static_mab.lua"),
     ),
+    ("radacct", include_str!("../lua/radacct.lua")),
+    ("ippool", include_str!("../lua/ippool.lua")),
+    ("isp", include_str!("../lua/isp.lua")),
+    (
+        "presets.freeradius_sql",
+        include_str!("../lua/presets/freeradius_sql.lua"),
+    ),
+    (
+        "presets.isp_pppoe",
+        include_str!("../lua/presets/isp_pppoe.lua"),
+    ),
+    (
+        "presets.isp_ipoe_opt82",
+        include_str!("../lua/presets/isp_ipoe_opt82.lua"),
+    ),
 ];
 
 fn builtin(name: &str) -> Option<&'static str> {
@@ -56,6 +71,7 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
     crate::cache::install(lua)?;
     crate::metrics::install(lua)?;
     crate::coa::install(lua)?;
+    crate::pg::install(lua)?;
 
     lua.set_named_registry_value(LOADED_KEY, lua.create_table()?)?;
     let dirs = path.to_vec();

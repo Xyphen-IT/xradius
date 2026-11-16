@@ -57,6 +57,7 @@ return function(cfg, name)
       accept = true,
       vlan = (v ~= true and v ~= false and not monitor) and v or nil,
       session_timeout = cfg.session_timeout,
+      reauth = true,
       reason = "listed",
     }
     return "ok"

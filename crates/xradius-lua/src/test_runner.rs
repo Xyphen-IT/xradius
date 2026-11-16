@@ -93,6 +93,7 @@ impl LuaPolicyFactory {
         tests: Rc<RefCell<Vec<(String, Function)>>>,
     ) -> mlua::Result<()> {
         let s = self.settings();
+        lua.set_app_data(self.pg_configs());
         stdlib::install(lua, &s.path, &s.config)?;
         let g = lua.globals();
         g.raw_set(

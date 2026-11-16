@@ -134,6 +134,7 @@ return function(cfg, name)
     end
     local result = resolve(ctx)
     result.session_timeout = result.session_timeout or cfg.session_timeout
+    result.reauth = true
     decide(req, result.accept and "accept" or "reject", result)
     if not req.vars.result.accept then return "reject" end
     return "ok"

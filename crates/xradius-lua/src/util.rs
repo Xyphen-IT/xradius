@@ -48,6 +48,15 @@ where
         .map_err(|e| mlua::Error::runtime(format!("IO task failed: {e}")))
 }
 
+/// Starts `f` on the IO runtime without waiting for it.
+pub(crate) fn spawn_detached<F>(f: F) -> mlua::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    io_runtime()?.spawn(f);
+    Ok(())
+}
+
 /// Whether the VM is still loading scripts. Clients, caches and metrics may only be
 /// created then, so a request never pays for (or leaks) them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

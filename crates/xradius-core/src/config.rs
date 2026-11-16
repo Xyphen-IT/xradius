@@ -40,6 +40,9 @@ pub struct Config {
     pub observability: ObservabilityConfig,
     /// HTTP control API; off when absent.
     pub control: Option<ControlConfig>,
+    /// `[pg.<name>]` database pools, interpreted by the Lua engine.
+    #[serde(default)]
+    pub pg: BTreeMap<String, toml::Table>,
     /// `[lua]` settings, interpreted by the Lua engine.
     #[serde(default)]
     pub lua: toml::Table,

@@ -5,6 +5,7 @@ mod coa;
 mod engine;
 mod http;
 mod metrics;
+mod pg;
 mod request;
 mod stdlib;
 mod test_runner;
@@ -12,4 +13,5 @@ mod util;
 
 pub use cache::{flush_caches, invalidate};
 pub use engine::{LuaPolicyFactory, LuaSettings, PRESET};
+pub use pg::PgSettings;
 pub use test_runner::TestResult;
