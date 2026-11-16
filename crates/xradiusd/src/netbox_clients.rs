@@ -40,6 +40,7 @@ pub struct NetBoxSource {
     pub require_message_authenticator: RequireMa,
     pub policy: Option<String>,
     pub rate_limit_pps: Option<u32>,
+    pub coa_port: Option<u16>,
     #[serde(default = "default_refresh")]
     pub refresh_secs: u64,
     pub ca_file: Option<PathBuf>,
@@ -243,6 +244,7 @@ impl NetBoxSource {
                     policy: self.policy.clone(),
                     rate_limit_pps: self.rate_limit_pps,
                     tags: d.tags.clone(),
+                    coa_port: self.coa_port,
                 })
             })
             .collect()

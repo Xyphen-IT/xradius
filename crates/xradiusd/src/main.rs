@@ -1,4 +1,5 @@
 mod clients;
+mod control;
 mod netbox_clients;
 mod tools;
 
@@ -101,6 +102,9 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
     let cfg = Config::load(path)?;
     let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
     let clients = ClientManager::new(&cfg)?;
+    if let Some(c) = &cfg.control {
+        control_token(&cfg.base_dir, &c.token_file)?;
+    }
     let statics =
         StaticPolicyFactory::from_config(&dict, &cfg.policies).map_err(anyhow::Error::msg)?;
     let lua = LuaPolicyFactory::from_config(&cfg).map_err(anyhow::Error::msg)?;
@@ -117,7 +121,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
         if !factory.handles(name) {
             let preset = table.get("preset").and_then(|v| v.as_str()).unwrap_or("");
             bail!(
-                "policy {name}: unknown preset {preset:?} (available: static, lua, netbox-mab, or presets/<name>.lua in lua.path)"
+                "policy {name}: unknown preset {preset:?} (available: static, lua, netbox-mab, static-mab, or presets/<name>.lua in lua.path)"
             );
         }
     }
@@ -227,6 +231,27 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                 });
+                let sessions = xradius_core::sessions::store();
+                sessions.attach(&l.cfg.server.state_dir);
+                tokio::spawn(async {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        tokio::task::spawn_blocking(|| xradius_core::sessions::store().flush());
+                    }
+                });
+                if let Some(c) = &l.cfg.control {
+                    let token = control_token(&l.cfg.base_dir, &c.token_file)?;
+                    let state = control::ControlState {
+                        token: Arc::new(token),
+                        stats: handle.live_stats(),
+                    };
+                    let addr = c.bind;
+                    tokio::spawn(async move {
+                        if let Err(e) = control::serve(addr, state).await {
+                            tracing::error!(%addr, error = %e, "control API failed");
+                        }
+                    });
+                }
                 if let Some(addr) = l.cfg.observability.metrics_bind {
                     let stats = handle.live_stats();
                     tokio::spawn(async move {
@@ -251,6 +276,7 @@ fn main() -> anyhow::Result<()> {
                     h.shutdown().await;
                 }
                 xradius_lua::flush_caches();
+                sessions.flush();
                 anyhow::Ok(())
             })
         }
@@ -336,6 +362,24 @@ async fn reload(handle: &xradius_core::ServerHandle, clients: &ClientManager, pa
         }
         Err(e) => tracing::error!(error = %format!("{e:#}"), "client reload failed"),
     }
+}
+
+fn control_token(base: &Path, file: &Path) -> anyhow::Result<String> {
+    let p = if file.is_relative() {
+        base.join(file)
+    } else {
+        file.to_path_buf()
+    };
+    let t = std::fs::read_to_string(&p)
+        .map_err(|e| anyhow::anyhow!("control token_file {}: {e}", p.display()))?;
+    let t = t.trim().to_string();
+    if t.len() < 16 {
+        bail!(
+            "control token in {} must be at least 16 characters",
+            p.display()
+        );
+    }
+    Ok(t)
 }
 
 fn print_dictionary(r: &DictionaryReport, verbose: bool) {

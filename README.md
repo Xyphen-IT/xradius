@@ -47,6 +47,11 @@ logs what would be rejected, for a safe rollout. Every option is in
 | `xradiusd snippet` | switch configuration per NAS type |
 
 Metrics: set `[observability] metrics_bind` for a Prometheus `/metrics` endpoint.
+
+Registration flow: when a portal has linked an unknown MAC in NetBox, it calls
+`POST /v1/endpoints/{mac}/reauth` on the control API (`[control]`). xradius forgets its
+cached answer and sends a Disconnect-Request to the switch where the MAC was last
+seen; the switch authenticates the MAC again and it is accepted with its VLAN.
 Policies in Lua: `preset = "lua"` with `script = "..."`; see
 [crates/xradius-lua/lua/presets/netbox_mab.lua](crates/xradius-lua/lua/presets/netbox_mab.lua)
 for a complete example.

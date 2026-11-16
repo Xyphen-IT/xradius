@@ -33,6 +33,7 @@ secret_file = "secrets/switches"
 nas_type_map = { fs = "fs", huawei = "huawei", juniper = "juniper", junos = "juniper" }
 require_message_authenticator = "auto"
 rate_limit_pps = 200
+# coa_port = 3799                       # where Disconnect/CoA requests go
 # refresh_secs = 300
 
 # Static clients work alongside (or instead of) NetBox.
@@ -68,3 +69,11 @@ token_file = "secrets/netbox"
 
 [observability]
 # metrics_bind = "127.0.0.1:9812"
+
+# HTTP control API for portals and operators (bearer token, at least 16 characters):
+#   GET  /v1/endpoints[?active=true]      GET /v1/endpoints/{mac}
+#   POST /v1/endpoints/{mac}/reauth       forget cached answers, then Disconnect
+#   POST /v1/endpoints/{mac}/disconnect   POST /v1/cache/invalidate   GET /v1/stats
+# [control]
+# bind = "127.0.0.1:9813"
+# token_file = "secrets/control"
