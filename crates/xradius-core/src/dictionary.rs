@@ -77,7 +77,7 @@ mod tests {
             "VENDOR Acme 99999\nBEGIN-VENDOR Acme\nATTRIBUTE Acme-Vlan 1 integer\nEND-VENDOR Acme\n",
         )
         .unwrap();
-        std::fs::write(dir.join("site"), "ATTRIBUTE Site-Local 3000 string\n").unwrap();
+        std::fs::write(dir.join("site"), "ATTRIBUTE Site-Local 240 string\n").unwrap();
 
         let cfg = ServerConfig {
             freeradius_dictionary: dir.join("dictionary").to_string_lossy().into(),

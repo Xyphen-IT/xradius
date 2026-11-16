@@ -41,9 +41,11 @@ pub enum DataType {
 
 impl DataType {
     fn parse(s: &str) -> Option<Self> {
-        Some(match s.to_ascii_lowercase().as_str() {
+        // Fixed sizes such as `octets[16]` are informational for us.
+        let base = s.split_once('[').map_or(s, |(b, _)| b);
+        Some(match base.to_ascii_lowercase().as_str() {
             "string" => Self::String,
-            "octets" | "abinary" | "vsa" => Self::Octets,
+            "octets" | "abinary" | "vsa" | "combo-ip" => Self::Octets,
             "ipaddr" | "ipv4addr" => Self::IpAddr,
             "ipv6addr" => Self::Ipv6Addr,
             "ipv4prefix" => Self::Ipv4Prefix,
@@ -51,7 +53,7 @@ impl DataType {
             "integer" | "uint32" => Self::Integer,
             "integer64" | "uint64" => Self::Integer64,
             "signed" | "int32" => Self::Signed,
-            "byte" | "uint8" => Self::Byte,
+            "byte" | "uint8" | "bool" => Self::Byte,
             "short" | "uint16" => Self::Short,
             "date" => Self::Date,
             "ifid" => Self::IfId,
@@ -236,14 +238,13 @@ impl Dictionary {
     ) -> Result<(), DictError> {
         let mut pending = Vec::new();
         self.load_inner(name, read, 0, &mut pending)?;
-        for (file, line, attr, vname, num) in pending {
-            // Values of skipped (unsupported) attributes are skipped too.
+        for (attr, vname, num) in pending {
+            // Values of skipped attributes go with them; the attribute was already counted.
             let Some(id) = self
                 .by_name
                 .get(&attr.to_ascii_lowercase())
                 .map(|&i| self.attrs[i].id)
             else {
-                self.note_skip(&file, line, format!("VALUE for unknown attribute {attr}"));
                 continue;
             };
             let m = self.values.entry(id).or_default();
@@ -259,7 +260,7 @@ impl Dictionary {
         file: &str,
         read: &mut dyn FnMut(&str) -> Result<String, DictError>,
         depth: usize,
-        pending: &mut Vec<(String, usize, String, String, u64)>,
+        pending: &mut Vec<(String, String, u64)>,
     ) -> Result<(), DictError> {
         if depth > MAX_INCLUDE_DEPTH {
             return Err(DictError::Include(format!(
@@ -414,6 +415,21 @@ impl Dictionary {
                             }
                         }
                     }
+                    let max_code = match def.id.vendor {
+                        0 => 255,
+                        v => self
+                            .vendor_by_id(v)
+                            .map_or(255, |vd| (1u64 << (8 * u32::from(vd.type_len))) - 1),
+                    };
+                    if supported && code > max_code {
+                        // FreeRADIUS server-internal attributes (Auth-Type, Cleartext-Password, ...).
+                        self.note_skip(
+                            file,
+                            lineno,
+                            format!("{name}: not a wire attribute ({code})"),
+                        );
+                        supported = false;
+                    }
                     if supported {
                         self.add_attr(def);
                     }
@@ -424,13 +440,7 @@ impl Dictionary {
                         _ => return Err(err("VALUE needs attribute, name and number".into())),
                     };
                     let num = parse_num(num).ok_or_else(|| err(format!("bad value {num}")))?;
-                    pending.push((
-                        file.to_string(),
-                        lineno,
-                        attr.to_string(),
-                        vname.to_string(),
-                        num,
-                    ));
+                    pending.push((attr.to_string(), vname.to_string(), num));
                 }
                 // FreeRADIUS directives without meaning for the codec (v3 TLVs, v4 syntax).
                 "BEGIN-TLV" | "END-TLV" | "PROTOCOL" | "BEGIN-PROTOCOL" | "END-PROTOCOL"
@@ -582,6 +592,12 @@ ATTRIBUTE	Auth-Type		1000	integer
 VALUE	Auth-Type	Accept	254
 BEGIN-TLV	Foo
 END-TLV		Foo
+ATTRIBUTE	ARAP-Password		70	octets[16]
+ATTRIBUTE	Proxy-Rate-Limit	71	bool
+VENDOR		Narrow		4343
+BEGIN-VENDOR	Narrow
+ATTRIBUTE	Narrow-Internal		256	integer
+END-VENDOR	Narrow
 ";
         let mut d = Dictionary::new();
         d.load_with("fr", &mut |_| Ok(src.to_string())).unwrap();
@@ -589,8 +605,11 @@ END-TLV		Foo
         assert!(d.attr("Example-Ext").is_none());
         assert!(d.attr("Frag-Status").is_none());
         assert!(d.attr("Ascend-Send-Secret").is_some());
-        assert_eq!(d.value_num(AttrId::std(1000), "Accept"), Some(254));
-        assert!(d.skipped() >= 6, "{:?}", d.skipped_examples());
+        assert!(d.attr("Auth-Type").is_none());
+        assert!(d.attr("Narrow-Internal").is_none());
+        assert_eq!(d.attr("ARAP-Password").unwrap().typ, DataType::Octets);
+        assert_eq!(d.attr("Proxy-Rate-Limit").unwrap().typ, DataType::Byte);
+        assert!(d.skipped() >= 8, "{:?}", d.skipped_examples());
     }
 
     #[test]
