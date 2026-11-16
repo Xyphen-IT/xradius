@@ -1,3 +1,6 @@
+mod clients;
+mod netbox_clients;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -5,7 +8,9 @@ use anyhow::bail;
 use clap::{Parser, Subcommand};
 use xradius_core::dictionary::DictionaryReport;
 use xradius_core::static_policy::StaticPolicyFactory;
-use xradius_core::{ClientTable, Config, PolicyFactory, PolicyRouter};
+use xradius_core::{Config, PolicyFactory, PolicyRouter};
+
+use crate::clients::ClientManager;
 use xradius_lua::LuaPolicyFactory;
 use xradius_proto::Dictionary;
 
@@ -42,7 +47,7 @@ struct Loaded {
     report: DictionaryReport,
     cfg: Config,
     dict: Arc<Dictionary>,
-    clients: Arc<ClientTable>,
+    clients: Arc<ClientManager>,
     factory: Arc<PolicyRouter>,
     lua: LuaPolicyFactory,
 }
@@ -50,7 +55,7 @@ struct Loaded {
 fn load(path: &Path) -> anyhow::Result<Loaded> {
     let cfg = Config::load(path)?;
     let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
-    let clients = ClientTable::from_config(&cfg.clients)?;
+    let clients = ClientManager::new(&cfg)?;
     let statics =
         StaticPolicyFactory::from_config(&dict, &cfg.policies).map_err(anyhow::Error::msg)?;
     let lua = LuaPolicyFactory::from_config(&cfg).map_err(anyhow::Error::msg)?;
@@ -89,12 +94,24 @@ fn main() -> anyhow::Result<()> {
         Command::Check => {
             let l = load(&cli.config)?;
             println!(
-                "configuration OK: {} listener(s), {} client network(s), {} policies",
+                "configuration OK: {} listener(s), {} static client(s), {} policies",
                 l.cfg.listeners.len(),
-                l.clients.len(),
+                l.clients.static_count(),
                 l.cfg.policies.len()
             );
             print_dictionary(&l.report, true);
+            if !l.clients.source_names().is_empty() {
+                init_logging(false);
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let table = rt.block_on(l.clients.sync())?;
+                println!(
+                    "client sources {:?}: {} client(s) in total",
+                    l.clients.source_names(),
+                    table.clients().len()
+                );
+            }
             Ok(())
         }
         Command::Test { files } => {
@@ -112,7 +129,21 @@ fn main() -> anyhow::Result<()> {
                 .build()?;
             let path = cli.config.clone();
             rt.block_on(async move {
-                let handle = xradius_core::start(&l.cfg, l.dict, l.clients, l.factory).await?;
+                let table = Arc::new(l.clients.sync().await?);
+                let handle =
+                    Arc::new(xradius_core::start(&l.cfg, l.dict, table, l.factory).await?);
+                let refresher = l.clients.refresh_interval().map(|every| {
+                    let (h, c) = (handle.clone(), l.clients.clone());
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(every).await;
+                            match c.sync().await {
+                                Ok(t) => h.set_clients(t),
+                                Err(e) => tracing::error!(error = %format!("{e:#}"), "client refresh failed"),
+                            }
+                        }
+                    })
+                });
                 if let Some(addr) = l.cfg.observability.metrics_bind {
                     let stats = handle.live_stats();
                     tokio::spawn(async move {
@@ -125,11 +156,17 @@ fn main() -> anyhow::Result<()> {
                 loop {
                     match signals.next().await {
                         Signal::Stop => break,
-                        Signal::Reload => reload(&handle, &path).await,
+                        Signal::Reload => reload(&handle, &l.clients, &path).await,
                     }
                 }
                 tracing::info!("shutting down");
-                handle.shutdown().await;
+                if let Some(r) = refresher {
+                    r.abort();
+                    let _ = r.await;
+                }
+                if let Ok(h) = Arc::try_unwrap(handle) {
+                    h.shutdown().await;
+                }
                 xradius_lua::flush_caches();
                 anyhow::Ok(())
             })
@@ -186,9 +223,9 @@ fn run_tests(l: &Loaded, files: Vec<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reloads policies. Clients, listeners and dictionaries still need a restart.
-async fn reload(handle: &xradius_core::ServerHandle, path: &Path) {
-    tracing::info!("reloading policies");
+/// Reloads policies and clients. Listener and dictionary changes need a restart.
+async fn reload(handle: &xradius_core::ServerHandle, clients: &ClientManager, path: &Path) {
+    tracing::info!("reloading");
     let p = path.to_path_buf();
     let loaded = match tokio::task::spawn_blocking(move || load(&p)).await {
         Ok(Ok(l)) => l,
@@ -201,11 +238,20 @@ async fn reload(handle: &xradius_core::ServerHandle, path: &Path) {
             return;
         }
     };
-    match handle.reload(loaded.factory).await {
-        Ok(()) => tracing::info!(
-            "policies reloaded (client, listener and dictionary changes need a restart)"
-        ),
-        Err(e) => tracing::error!(error = %e, "reload failed; keeping the running policies"),
+    if let Err(e) = handle.reload(loaded.factory).await {
+        tracing::error!(error = %e, "reload failed; keeping the running configuration");
+        return;
+    }
+    if let Err(e) = clients.replace(&loaded.cfg) {
+        tracing::error!(error = %format!("{e:#}"), "client reload failed; keeping the running clients");
+        return;
+    }
+    match clients.sync().await {
+        Ok(t) => {
+            handle.set_clients(t);
+            tracing::info!("reloaded (listener and dictionary changes need a restart)");
+        }
+        Err(e) => tracing::error!(error = %format!("{e:#}"), "client reload failed"),
     }
 }
 

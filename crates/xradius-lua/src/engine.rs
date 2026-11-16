@@ -49,13 +49,9 @@ pub struct LuaSettings {
     /// Read-only settings exposed to Lua as `config`.
     #[serde(default)]
     pub config: toml::Table,
-    /// Where persistent caches are stored.
-    #[serde(default = "default_state_dir")]
+    /// Where persistent caches are stored; defaults to `server.state_dir`.
+    #[serde(default)]
     pub state_dir: Option<PathBuf>,
-}
-
-fn default_state_dir() -> Option<PathBuf> {
-    Some("/var/lib/xradius".into())
 }
 
 fn default_path() -> Vec<PathBuf> {
@@ -113,11 +109,11 @@ impl LuaPolicyFactory {
         }
         settings.config = stdlib::resolve_files(&settings.config, &cfg.base_dir)
             .map_err(|e| format!("[lua.config]: {e}"))?;
-        if let Some(d) = &mut settings.state_dir
-            && d.is_relative()
-        {
-            *d = cfg.base_dir.join(&*d);
-        }
+        settings.state_dir = Some(match settings.state_dir.take() {
+            Some(d) if d.is_relative() => cfg.base_dir.join(d),
+            Some(d) => d,
+            None => cfg.server.state_dir.clone(),
+        });
         let mut dirs = settings.path.clone();
         dirs.push(cfg.base_dir.clone());
         let mut policies = Vec::new();

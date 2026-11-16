@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use xradius_proto::Code;
 use xradius_proto::packet::{HEADER_LEN, MAX_PACKET_LEN};
 
-use crate::client::{Client, ClientTable};
+use crate::client::{Client, ClientTable, LiveClients};
 use crate::config::{Config, ListenerKind};
 use crate::request::PolicyFactory;
 use crate::stats::{Stats, StatsSnapshot, inc};
@@ -40,6 +40,7 @@ pub struct ServerHandle {
     workers: Vec<std::thread::JoinHandle<()>>,
     control: Vec<mpsc::UnboundedSender<Control>>,
     reloading: tokio::sync::Mutex<()>,
+    clients: Arc<LiveClients>,
 }
 
 impl ServerHandle {
@@ -50,6 +51,15 @@ impl ServerHandle {
 
     pub fn stats(&self) -> StatsSnapshot {
         self.stats.snapshot()
+    }
+
+    /// Replaces the client table; requests already queued keep their client.
+    pub fn set_clients(&self, table: ClientTable) {
+        self.clients.store(table);
+    }
+
+    pub fn clients(&self) -> Arc<ClientTable> {
+        self.clients.load()
     }
 
     /// Live counters, e.g. for the metrics endpoint.
@@ -119,6 +129,7 @@ pub async fn start(
     clients: Arc<ClientTable>,
     factory: Arc<dyn PolicyFactory>,
 ) -> Result<ServerHandle, StartError> {
+    let clients = Arc::new(LiveClients::new(clients));
     let stats = Arc::new(Stats::default());
     let shared = Arc::new(Shared {
         dict,
@@ -183,6 +194,7 @@ pub async fn start(
         workers,
         control,
         reloading: tokio::sync::Mutex::new(()),
+        clients,
     })
 }
 
@@ -194,7 +206,7 @@ struct Bucket {
 
 async fn listen(
     info: Arc<ListenerInfo>,
-    clients: Arc<ClientTable>,
+    clients: Arc<LiveClients>,
     workers: Arc<[mpsc::Sender<Job>]>,
     stats: Arc<Stats>,
     mut shutdown: watch::Receiver<bool>,
@@ -222,7 +234,7 @@ async fn listen(
             inc(&stats.dropped_wrong_code);
             continue;
         }
-        let Some(client) = clients.lookup(src.ip()) else {
+        let Some(client) = clients.load().lookup(src.ip()) else {
             inc(&stats.dropped_unknown_client);
             tracing::debug!(src = %src, "request from unknown client");
             continue;

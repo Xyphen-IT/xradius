@@ -13,7 +13,7 @@ pub mod stats;
 pub mod testing;
 mod worker;
 
-pub use client::{Client, ClientTable};
+pub use client::{Client, ClientTable, LiveClients};
 pub use config::Config;
 pub use request::{
     FnPolicy, LocalBoxFuture, Outcome, Policy, PolicyFactory, PolicyRouter, Request,

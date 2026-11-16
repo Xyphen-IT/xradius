@@ -2,8 +2,8 @@
 
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use ipnet::IpNet;
 use xradius_proto::SharedSecret;
@@ -140,8 +140,60 @@ impl ClientTable {
         self.entries.len()
     }
 
+    /// Distinct clients, in lookup order.
+    pub fn clients(&self) -> Vec<Arc<Client>> {
+        let mut out: Vec<Arc<Client>> = Vec::new();
+        for (_, c) in &self.entries {
+            if !out.iter().any(|o| Arc::ptr_eq(o, c)) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+
+    /// Keeps learned state (the Message-Authenticator latch) of clients that are
+    /// unchanged in name, secret and policy, so a reload cannot reset it.
+    pub fn inherit_state(&self, old: &ClientTable) {
+        for c in self.clients() {
+            if let Some(o) = old.clients().into_iter().find(|o| {
+                o.name == c.name
+                    && o.ma_policy == c.ma_policy
+                    && o.secret.expose() == c.secret.expose()
+            }) {
+                c.ma_seen
+                    .store(o.ma_seen.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+/// The client table in use, replaceable while serving.
+#[derive(Debug, Default)]
+pub struct LiveClients(RwLock<Arc<ClientTable>>);
+
+impl LiveClients {
+    pub fn new(table: Arc<ClientTable>) -> Self {
+        Self(RwLock::new(table))
+    }
+
+    pub fn load(&self) -> Arc<ClientTable> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn store(&self, table: ClientTable) {
+        let mut cur = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        table.inherit_state(&cur);
+        *cur = Arc::new(table);
     }
 }
 
@@ -170,6 +222,30 @@ mod tests {
             "narrow"
         );
         assert!(t.lookup("192.0.2.1".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn replaced_table_keeps_the_latch() {
+        let mut t = ClientTable::new();
+        t.insert(
+            vec!["10.0.0.1/32".parse().unwrap()],
+            Client::new("sw", SharedSecret::new("s"), MaPolicy::Auto),
+        );
+        let live = LiveClients::new(Arc::new(t));
+        live.load()
+            .lookup("10.0.0.1".parse().unwrap())
+            .unwrap()
+            .note_message_authenticator();
+        for (secret, latched) in [("s", true), ("other", false)] {
+            let mut t = ClientTable::new();
+            t.insert(
+                vec!["10.0.0.1/32".parse().unwrap()],
+                Client::new("sw", SharedSecret::new(secret), MaPolicy::Auto),
+            );
+            live.store(t);
+            let c = live.load().lookup("10.0.0.1".parse().unwrap()).unwrap();
+            assert_eq!(c.requires_message_authenticator(), latched, "{secret}");
+        }
     }
 
     #[test]

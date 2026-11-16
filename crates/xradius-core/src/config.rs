@@ -30,6 +30,9 @@ pub struct Config {
     pub listeners: Vec<ListenerConfig>,
     #[serde(default, rename = "client")]
     pub clients: Vec<ClientConfig>,
+    /// Dynamic client sources (`type = "netbox"`), interpreted by the daemon.
+    #[serde(default, rename = "client_source")]
+    pub client_sources: Vec<toml::Table>,
     /// Policy name → policy-specific settings, interpreted by the policy factory.
     #[serde(default, rename = "policy")]
     pub policies: BTreeMap<String, toml::Table>,
@@ -69,6 +72,9 @@ pub struct ServerConfig {
     /// How long a reply is kept to answer retransmits.
     #[serde(default = "default_dedup_secs")]
     pub dedup_secs: u64,
+    /// Persistent state: cache snapshots, last-known client lists.
+    #[serde(default = "default_state_dir")]
+    pub state_dir: PathBuf,
     /// Maximum requests queued per worker.
     #[serde(default = "default_queue")]
     pub worker_queue: usize,
@@ -83,6 +89,7 @@ impl Default for ServerConfig {
             deadline_ms: default_deadline_ms(),
             dedup_secs: default_dedup_secs(),
             worker_queue: default_queue(),
+            state_dir: default_state_dir(),
         }
     }
 }
@@ -92,6 +99,9 @@ fn default_workers() -> usize {
         .map(|n| n.get())
         .unwrap_or(2)
         .min(8)
+}
+fn default_state_dir() -> PathBuf {
+    "/var/lib/xradius".into()
 }
 fn default_freeradius() -> String {
     "auto".into()
@@ -186,6 +196,9 @@ impl Config {
         })?;
         let mut cfg = Self::parse(&text)?;
         cfg.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        if cfg.server.state_dir.is_relative() {
+            cfg.server.state_dir = cfg.base_dir.join(&cfg.server.state_dir);
+        }
         Ok(cfg)
     }
 
