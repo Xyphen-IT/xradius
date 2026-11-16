@@ -1,0 +1,15 @@
+# Minimal site: the users file and PAP only.
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	authorize {
+		files
+		pap
+	}
+	authenticate {
+		pap
+	}
+}

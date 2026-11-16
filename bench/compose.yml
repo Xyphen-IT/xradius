@@ -1,0 +1,42 @@
+# Same-machine comparison of xradius and FreeRADIUS 3.2 (see run.sh).
+# The server under test gets CPUs 0-1, the load generator CPU 2, Postgres CPU 3.
+name: xradius-bench
+
+networks:
+  bench:
+    ipam:
+      config:
+        - subnet: 10.214.0.0/24
+
+services:
+  pg:
+    image: postgres:17-alpine
+    cpuset: "3"
+    environment: { POSTGRES_DB: radius, POSTGRES_PASSWORD: bench }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 1s, retries: 30 }
+    networks: { bench: { ipv4_address: 10.214.0.40 } }
+
+  xradiusd:
+    build: { context: .., dockerfile: lab/Dockerfile }
+    image: xradius-lab-xradiusd
+    cpuset: "0,1"
+    environment: { RUST_LOG: warn }
+    volumes: ["./:/etc/xradius:ro"]
+    tmpfs: ["/var/lib/xradius"]
+    depends_on: { pg: { condition: service_healthy } }
+    networks: { bench: { ipv4_address: 10.214.0.20 } }
+
+  freeradius:
+    image: freeradius/freeradius-server:latest-3.2
+    cpuset: "0,1"
+    entrypoint: ["sh", "/bench/freeradius/start.sh"]
+    environment: { MODE: "${FR_MODE:-default}" }
+    volumes: ["./:/bench:ro"]
+    depends_on: { pg: { condition: service_healthy } }
+    networks: { bench: { ipv4_address: 10.214.0.30 } }
+
+  load:
+    image: xradius-lab-xradiusd
+    cpuset: "2"
+    entrypoint: ["sleep", "infinity"]
+    networks: { bench: { ipv4_address: 10.214.0.10 } }

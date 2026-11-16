@@ -1,0 +1,26 @@
+# Minimal site: SQL authorize and accounting (with acct_unique, which the queries need).
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+	authorize {
+		sql
+		pap
+	}
+	authenticate {
+		pap
+	}
+	preacct {
+		acct_unique
+	}
+	accounting {
+		sql
+	}
+}

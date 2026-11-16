@@ -1,0 +1,53 @@
+# xradiusd under benchmark: 2 workers on 2 CPUs.
+[server]
+workers = 2
+freeradius_dictionary = "off"
+worker_queue = 4096
+
+[[listener]]
+name = "pap"
+bind = "0.0.0.0:1812"
+type = "auth"
+policy = "pap"
+
+[[listener]]
+name = "mab"
+bind = "0.0.0.0:1814"
+type = "auth"
+policy = "mab"
+
+[[listener]]
+name = "sql"
+bind = "0.0.0.0:1816"
+type = "auth"
+policy = "sql"
+
+[[listener]]
+name = "sql-acct"
+bind = "0.0.0.0:1817"
+type = "acct"
+policy = "sql"
+
+[[client]]
+name = "load"
+networks = ["10.214.0.10/32"]
+secret = "bench-secret-123456"
+
+[policy.pap]
+preset = "static"
+[[policy.pap.user]]
+name = "user"
+password = "password"
+
+[policy.mab]
+preset = "static-mab"
+macs_file = "macs.csv"
+
+[pg.radius]
+dsn = "host=10.214.0.40 user=postgres password=bench dbname=radius"
+max_size = 32
+
+[policy.sql]
+preset = "freeradius-sql"
+db = "radius"
+ippool = false
