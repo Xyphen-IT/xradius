@@ -32,6 +32,10 @@ const BUILTINS: &[(&str, &str)] = &[
         include_str!("../lua/presets/isp_pppoe.lua"),
     ),
     (
+        "presets.proxy_realm",
+        include_str!("../lua/presets/proxy_realm.lua"),
+    ),
+    (
         "presets.isp_ipoe_opt82",
         include_str!("../lua/presets/isp_ipoe_opt82.lua"),
     ),
@@ -85,6 +89,7 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
     crate::pg::install(lua)?;
     crate::ldap::install(lua)?;
     crate::totp::install(lua)?;
+    crate::proxy::install(lua)?;
 
     lua.set_named_registry_value(LOADED_KEY, lua.create_table()?)?;
     let dirs = path.to_vec();

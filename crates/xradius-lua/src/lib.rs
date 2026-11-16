@@ -8,6 +8,7 @@ mod http;
 mod ldap;
 mod metrics;
 mod pg;
+mod proxy;
 mod request;
 mod stdlib;
 mod test_runner;
