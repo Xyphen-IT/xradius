@@ -19,6 +19,8 @@ pub(crate) struct ReqState {
     pub reply: Vec<Avp>,
     pub deadline: Instant,
     pub defers: Vec<Function>,
+    /// Sent even when the request is rejected (EAP-Failure).
+    pub reject_keep: Vec<Avp>,
 }
 
 pub(crate) type Shared = Rc<RefCell<ReqState>>;

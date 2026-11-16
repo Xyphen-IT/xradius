@@ -523,3 +523,93 @@ async fn native_mab_detector_matches_the_lua_one() {
     }
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mschapv2_without_eap() {
+    use xradius_eap::mschapv2;
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let dir = std::env::temp_dir().join(format!("xradius-mschap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let auth = [0x11u8; 16];
+    let peer = [0x22u8; 16];
+    // A stand-in for Samba's ntlm_auth that accepts exactly erin's correct response.
+    let erin_hash = mschapv2::nt_hash("winbind-pw");
+    let erin_nt = mschapv2::nt_response(&auth, &peer, "erin", &erin_hash);
+    let script = dir.join("ntlm_auth");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--username=erin*--challenge={}*--nt-response={}*--domain=LAB*) echo \"NT_KEY: {}\"; exit 0;; esac\necho 'Logon failure (0xc000006d)'; exit 1\n",
+            hex(&mschapv2::challenge_hash(&peer, &auth, "erin")),
+            hex(&erin_nt),
+            hex(&mschapv2::nt_hash_hash(&erin_hash)).to_uppercase(),
+        ),
+    )
+    .unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&script)
+        .status()
+        .unwrap();
+    // macOS checks a new executable on its first start, which can take longer than this
+    // test's 200 ms deadline; start it once beforehand.
+    let _ = std::process::Command::new(&script).output();
+    let extra = format!(
+        "[lua.config]\nntlm_auth = \"{}\"\ndave_nt_hash = \"{}\"",
+        script.display(),
+        hex(&mschapv2::nt_hash("secret2"))
+    );
+    let (h, dict) = start(&config("mschap", 1, &extra)).await;
+    let c = TestClient::new(dict.clone()).await;
+    let cases = [
+        ("carol", "secret1", true),
+        ("carol", "wrong", false),
+        ("dave", "secret2", true),
+        ("dave", "secret1", false),
+        ("erin", "winbind-pw", true),
+        ("erin", "nope", false),
+    ];
+    for (i, (user, pw, ok)) in cases.iter().enumerate() {
+        let nt = mschapv2::nt_response(&auth, &peer, user, &mschapv2::nt_hash(pw));
+        let mut r = vec![9u8, 0];
+        r.extend_from_slice(&peer);
+        r.extend_from_slice(&[0; 8]);
+        r.extend_from_slice(&nt);
+        let (ch, rs) = (format!("0x{}", hex(&auth)), format!("0x{}", hex(&r)));
+        let (code, avps) = ask(
+            &c,
+            &h,
+            i as u8,
+            &[
+                ("User-Name", user),
+                ("MS-CHAP-Challenge", &ch),
+                ("MS-CHAP2-Response", &rs),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(code == Code::ACCESS_ACCEPT, *ok, "{user}/{pw}");
+        if *ok {
+            let id = dict.attr("MS-CHAP2-Success").unwrap().id;
+            let s = avps
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap()
+                .value
+                .as_bytes()
+                .unwrap()
+                .to_vec();
+            let expected = mschapv2::authenticator_response(
+                &mschapv2::nt_hash_hash(&mschapv2::nt_hash(pw)),
+                &nt,
+                &peer,
+                &auth,
+                user,
+            );
+            assert_eq!(s[0], 9);
+            assert_eq!(String::from_utf8_lossy(&s[1..]), expected, "{user}");
+        }
+    }
+    h.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -84,6 +84,7 @@ enum Source {
 
 #[derive(Debug)]
 struct FactoryInner {
+    eap: Option<crate::eap::EapHandle>,
     pg: crate::pg::PgConfigs,
     settings: LuaSettings,
     policies: Vec<(String, Source)>,
@@ -122,6 +123,16 @@ impl LuaPolicyFactory {
             let s: crate::pg::PgSettings = t.try_into().map_err(|e| format!("[pg.{name}]: {e}"))?;
             pg.insert(name.clone(), s);
         }
+        let eap = if cfg.eap.is_empty() {
+            None
+        } else {
+            let s: crate::eap::EapSettings = cfg
+                .eap
+                .clone()
+                .try_into()
+                .map_err(|e| format!("[eap]: {e}"))?;
+            Some(s.build(&cfg.base_dir)?)
+        };
         let mut dirs = settings.path.clone();
         dirs.push(cfg.base_dir.clone());
         let mut policies = Vec::new();
@@ -165,6 +176,7 @@ impl LuaPolicyFactory {
         }
         Ok(Self {
             inner: Arc::new(FactoryInner {
+                eap,
                 pg: crate::pg::PgConfigs(Arc::new(pg)),
                 settings,
                 policies,
@@ -188,8 +200,12 @@ impl LuaPolicyFactory {
 
 impl PolicyFactory for LuaPolicyFactory {
     fn create(&self, worker: usize) -> Result<Box<dyn Policy>, String> {
-        let vm = Vm::new(&self.inner, worker).map_err(|e| e.to_string())?;
-        Ok(Box::new(LuaPolicy { vm: Rc::new(vm) }))
+        let vm = Rc::new(Vm::new(&self.inner, worker).map_err(|e| e.to_string())?);
+        // EAP phase 2 runs inner identities through a policy of this VM.
+        let runner: crate::eap::InnerRunner =
+            Rc::downgrade(&vm) as std::rc::Weak<dyn crate::eap::InnerRun>;
+        vm.lua.set_app_data(runner);
+        Ok(Box::new(LuaPolicy { vm }))
     }
 }
 
@@ -356,6 +372,9 @@ impl Vm {
         lua.set_app_data(Phase::Loading);
         lua.set_app_data(crate::cache::StateDir(inner.settings.state_dir.clone()));
         lua.set_app_data(inner.pg.clone());
+        if let Some(e) = &inner.eap {
+            lua.set_app_data(e.clone());
+        }
         lua.set_app_data(crate::pg::ValidateSql(worker == 0));
         stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
         let clock: Rc<Cell<Option<StepClock>>> = Rc::new(Cell::new(None));
@@ -473,6 +492,7 @@ impl Vm {
             reply: Vec::new(),
             deadline,
             defers: Vec::new(),
+            reject_keep: Vec::new(),
         }));
         let (ud, control) = match wrap(&self.lua, st.clone(), &self.req_mt) {
             Ok(x) => x,
@@ -539,9 +559,11 @@ impl Vm {
                 loop {
                     let polled = std::future::poll_fn(|cx| {
                         // The global hook reads this step's clock while Lua runs.
-                        self.clock.set(Some(clock.get()));
+                        // Save the clock of an enclosing step (EAP runs inner policies
+                        // from inside a step) and restore it afterwards.
+                        let outer = self.clock.replace(Some(clock.get()));
                         let r = fut.as_mut().poll(cx);
-                        if let Some(c) = self.clock.take() {
+                        if let Some(c) = self.clock.replace(outer) {
                             clock.set(c);
                         }
                         match r {
@@ -723,11 +745,19 @@ impl Run<'_> {
 
     /// PAP or CHAP when a cleartext password is known and the request carries one.
     fn inferred_auth_type(&self) -> Option<&'static str> {
-        let known: LuaValue = self.control.get("cleartext_password").ok()?;
-        if known.is_nil() {
+        let s = self.st.borrow();
+        if s.req.get("EAP-Message").is_some() {
+            return Some("eap");
+        }
+        let known = |k: &str| self.control.get::<LuaValue>(k).is_ok_and(|v| !v.is_nil());
+        if s.req.get("MS-CHAP2-Response").is_some()
+            && (known("cleartext_password") || known("nt_hash"))
+        {
+            return Some("mschap");
+        }
+        if !known("cleartext_password") {
             return None;
         }
-        let s = self.st.borrow();
         if s.req.get("User-Password").is_some() {
             Some("pap")
         } else if s.req.get("CHAP-Password").is_some() {
@@ -739,7 +769,12 @@ impl Run<'_> {
 
     async fn reject(&self) -> Outcome {
         // Attributes prepared for an accept (VLAN, ...) never go out in a reject.
-        self.st.borrow_mut().reply.clear();
+        {
+            let mut s = self.st.borrow_mut();
+            s.reply.clear();
+            let keep = std::mem::take(&mut s.reject_keep);
+            s.reply.extend(keep);
+        }
         if self.stage("reject", &self.p.reject).await == Rcode::Handled {
             return self.handled();
         }
@@ -787,6 +822,12 @@ impl Run<'_> {
 
 struct LuaPolicy {
     vm: Rc<Vm>,
+}
+
+impl crate::eap::InnerRun for Vm {
+    fn run_inner(self: Rc<Self>, req: Request) -> LocalBoxFuture<'static, Outcome> {
+        Box::pin(self.run(req))
+    }
 }
 
 impl Policy for LuaPolicy {

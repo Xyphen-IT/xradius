@@ -43,6 +43,9 @@ pub struct Config {
     /// `[pg.<name>]` database pools, interpreted by the Lua engine.
     #[serde(default)]
     pub pg: BTreeMap<String, toml::Table>,
+    /// `[eap]` settings, interpreted by the Lua engine.
+    #[serde(default)]
+    pub eap: toml::Table,
     /// `[lua]` settings, interpreted by the Lua engine.
     #[serde(default)]
     pub lua: toml::Table,

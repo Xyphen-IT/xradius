@@ -2,6 +2,7 @@
 
 mod cache;
 mod coa;
+mod eap;
 mod engine;
 mod http;
 mod metrics;

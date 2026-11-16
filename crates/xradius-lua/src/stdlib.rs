@@ -76,6 +76,7 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
         })?,
     )?;
     native.raw_set("render_common", crate::request::render_common(lua)?)?;
+    crate::eap::install(lua, &native)?;
     g.raw_set("_xradius", native)?;
     crate::http::install(lua)?;
     crate::cache::install(lua)?;

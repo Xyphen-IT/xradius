@@ -121,6 +121,12 @@ end
 
 M.auth.pap = M.auth.password
 M.auth.chap = M.auth.password
+-- Native: EAP (MD5, TLS, PEAP, TTLS; needs [eap]), MS-CHAPv2 against
+-- control.cleartext_password or control.nt_hash, and MS-CHAPv2 through Samba's
+-- ntlm_auth (control.ntlm_auth, control.ntlm_domain).
+M.auth.eap = _xradius.eap
+M.auth.mschap = _xradius.mschap
+M.auth.ntlm_auth = _xradius.ntlm_auth
 
 M.std = {}
 
