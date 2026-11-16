@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -303,7 +303,7 @@ async fn netbox_version(url: &str, token: &str) -> anyhow::Result<String> {
         .to_string())
 }
 
-fn write_secret(path: &PathBuf, value: &str) -> anyhow::Result<()> {
+fn write_secret(path: &Path, value: &str) -> anyhow::Result<()> {
     let mut f = {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create(true).truncate(true);
@@ -313,7 +313,27 @@ fn write_secret(path: &PathBuf, value: &str) -> anyhow::Result<()> {
             .with_context(|| format!("{}", path.display()))?
     };
     writeln!(f, "{value}")?;
+    share_with_service_group(path);
     Ok(())
+}
+
+/// When run as root on a packaged install, lets the `xradius` service group read the file.
+fn share_with_service_group(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let gid = std::fs::read_to_string("/etc/group").ok().and_then(|g| {
+            g.lines().find_map(|l| {
+                let mut f = l.split(':');
+                (f.next() == Some("xradius")).then(|| f.nth(1)?.parse::<u32>().ok())?
+            })
+        });
+        if let Some(gid) = gid
+            && std::os::unix::fs::chown(path, Some(0), Some(gid)).is_ok()
+        {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640));
+        }
+    }
 }
 
 fn random_secret() -> String {

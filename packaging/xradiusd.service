@@ -1,0 +1,44 @@
+[Unit]
+Description=xradius RADIUS server
+After=network-online.target
+Wants=network-online.target
+# Inactive until configured (xradiusd init).
+ConditionPathExists=/etc/xradius/xradius.toml
+
+[Service]
+Type=simple
+User=xradius
+Group=xradius
+ExecStartPre=/usr/bin/xradiusd -c /etc/xradius/xradius.toml check
+ExecStart=/usr/bin/xradiusd -c /etc/xradius/xradius.toml run
+# Refuse a broken configuration before signalling the running server.
+ExecReload=/usr/bin/xradiusd -c /etc/xradius/xradius.toml check
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+StateDirectory=xradius
+StateDirectoryMode=0750
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

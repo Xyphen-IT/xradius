@@ -1,10 +1,55 @@
 # xradius
 
 A RADIUS server in Rust whose policy is scriptable in Lua, with async Lua libraries
-for HTTP, PostgreSQL and caching, and ready-made presets (for example NetBox-driven
-MAC authentication) for plug-and-play deployments.
+for HTTP and caching, and ready-made presets (for example NetBox-driven MAC
+authentication) for plug-and-play deployments.
 
-Status: early development.
+Status: early development; not yet verified against real switches.
+
+## Quick start: MAC authentication from NetBox
+
+Requires NetBox 4.2 or newer (MAC address objects) and a read-only API token.
+
+1. Tag the switches that may use the server in NetBox (default tag `xradius`), and
+   give each a primary IP.
+2. Assign each device's MAC address to its interface in NetBox, with the VLAN it
+   belongs in as the interface's untagged VLAN.
+3. Create the configuration; this asks for the URL and token, tests them, and
+   generates the shared secret for the switches:
+
+   ```sh
+   xradiusd init
+   xradiusd check
+   ```
+
+4. Configure the switches (`xradiusd snippet --nas fs|huawei|juniper --server <ip>`)
+   with the secret from `/etc/xradius/secrets/switches`.
+5. Try a MAC before touching a switch, then start:
+
+   ```sh
+   xradiusd test-auth --mac aa:bb:cc:dd:ee:ff --client <switch name in NetBox>
+   systemctl start xradiusd
+   ```
+
+Known MACs are accepted with their VLAN; unknown MACs are rejected and can be
+posted to a portal (`portal_webhook_url`). `monitor = true` accepts everything and
+logs what would be rejected, for a safe rollout. Every option is in
+[packaging/xradius.toml](packaging/xradius.toml).
+
+## Operating
+
+| Command | Purpose |
+|---|---|
+| `xradiusd run` | serve; SIGHUP (or `systemctl reload`) reloads policies and clients |
+| `xradiusd check` | validate configuration, Lua and client sources |
+| `xradiusd test` | run `*_test.lua` policy tests |
+| `xradiusd test-auth` | one request through a policy, with the decision and reply |
+| `xradiusd snippet` | switch configuration per NAS type |
+
+Metrics: set `[observability] metrics_bind` for a Prometheus `/metrics` endpoint.
+Policies in Lua: `preset = "lua"` with `script = "..."`; see
+[crates/xradius-lua/lua/presets/netbox_mab.lua](crates/xradius-lua/lua/presets/netbox_mab.lua)
+for a complete example.
 
 ## Layout
 
@@ -21,5 +66,8 @@ Status: early development.
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+Debian package (with [cargo-deb](https://github.com/kornelski/cargo-deb)):
+`cargo build --release && cargo deb -p xradiusd --no-build`.
 
 Developed by Xyphen IT B.V. Copyright © Innovation Harbor B.V. Licensed under MIT OR Apache-2.0.

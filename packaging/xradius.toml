@@ -1,37 +1,70 @@
-# Example xradius configuration.
+# Example xradius configuration: switches from NetBox, MAC authentication against NetBox.
+# `xradiusd init` writes a configuration like this one; `xradiusd check` validates it.
 
 [server]
-workers = 4
-# "auto" loads an installed FreeRADIUS dictionary (Debian/Ubuntu: freeradius-common,
-# /usr/share/freeradius/dictionary) on top of the embedded set; "off" or a path also work.
+# workers = 4
+# "auto" loads an installed FreeRADIUS dictionary (Debian/Ubuntu: freeradius-common)
+# on top of the embedded set; "off" or a path also work.
 freeradius_dictionary = "auto"
-# dictionaries = ["/etc/xradius/dictionary.local"]
 deadline_ms = 3000
+# state_dir = "/var/lib/xradius"     # cache snapshots, last-known client lists
 
 [[listener]]
 name = "auth"
 bind = "0.0.0.0:1812"
 type = "auth"
-policy = "lab"
+policy = "mab"
 
 [[listener]]
 name = "acct"
 bind = "0.0.0.0:1813"
 type = "acct"
-policy = "lab"
+policy = "mab"
 
-[[client]]
-name = "mgmt-switches"
-networks = ["10.20.0.0/24"]
-secret_file = "/etc/xradius/secrets/mgmt-switches"
+# Devices tagged "xradius" in NetBox are clients at their primary IP. Secrets stay local:
+# one per source, optionally one per device in secret_dir/<device name>.
+[[client_source]]
+type = "netbox"
+url = "https://netbox.example.net"
+token_file = "secrets/netbox"
+tag = "xradius"
+secret_file = "secrets/switches"
+# secret_dir = "secrets/devices"
+nas_type_map = { fs = "fs", huawei = "huawei", juniper = "juniper", junos = "juniper" }
 require_message_authenticator = "auto"
-nas_type = "fs"
 rate_limit_pps = 200
+# refresh_secs = 300
 
-[policy.lab]
-preset = "static"
-default = "reject"
+# Static clients work alongside (or instead of) NetBox.
+# [[client]]
+# name = "lab-switch"
+# networks = ["10.20.0.10/32"]
+# secret_file = "secrets/lab-switch"
+# nas_type = "huawei"
 
-[[policy.lab.user]]
-name = "aa:bb:cc:dd:ee:ff"
-reply = { "Tunnel-Type" = "VLAN", "Tunnel-Medium-Type" = "IEEE-802", "Tunnel-Private-Group-Id" = "120" }
+[policy.mab]
+preset = "netbox-mab"
+url = "https://netbox.example.net"
+token_file = "secrets/netbox"
+# Which hosts may be accepted (NetBox status) and where the VLAN comes from.
+# status = ["active"]
+# vlan_source = "untagged_vlan"         # | "custom_field:<name>" | "map" | "none"
+# vlan_map_by = "role"                  # with vlan_source = "map": role | tenant | site | platform
+# vlan_map = { server = 120, printer = 130, guest = false }
+# session_timeout = 3600                # periodic re-authentication
+# Rollout: accept everything and log what would be rejected.
+# monitor = true
+# NetBox unreachable and no cached answer: drop (switch retries / fails over),
+# reject, or accept_fallback with fallback_vlan.
+# on_unavailable = "drop"
+# Unknown MACs are rejected; this posts them (at most every portal_interval s).
+# portal_webhook_url = "https://portal.example.net/hooks/unknown-mac"
+# portal_token_file = "secrets/portal"
+# Cache: answers for ttl s, unknowns for negative_ttl s, last-known-good for stale_ttl s.
+# ttl = 300
+# negative_ttl = 60
+# stale_ttl = 604800
+# extend = "mab-site.lua"               # function(policy, config) to add or change steps
+
+[observability]
+# metrics_bind = "127.0.0.1:9812"

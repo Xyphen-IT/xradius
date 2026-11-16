@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if ! getent group xradius >/dev/null; then
+        addgroup --system xradius
+    fi
+    if ! getent passwd xradius >/dev/null; then
+        adduser --system --ingroup xradius --home /var/lib/xradius --no-create-home \
+            --shell /usr/sbin/nologin xradius
+    fi
+    install -d -o root -g xradius -m 0750 /etc/xradius /etc/xradius/secrets
+    install -d -o xradius -g xradius -m 0750 /var/lib/xradius
+    if [ ! -e /etc/xradius/xradius.toml ]; then
+        echo "xradius: run 'xradiusd init' to create /etc/xradius/xradius.toml, then 'systemctl start xradiusd'"
+    fi
+fi
+
+#DEBHELPER#

@@ -26,3 +26,20 @@ reqwest = { version = "0.13", default-features = false, features = ["query", "ru
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+name = "xradius"
+copyright = "Innovation Harbor B.V."
+section = "net"
+priority = "optional"
+depends = "$auto, adduser"
+# Vendor dictionaries, read at runtime (server.freeradius_dictionary = "auto").
+recommends = "freeradius-common"
+extended-description = "RADIUS server for MAC authentication and 802.1X, with policies in Lua and presets such as NetBox MAB."
+maintainer-scripts = "../../packaging/debian/"
+assets = [
+    ["target/release/xradiusd", "usr/bin/", "755"],
+    ["../../packaging/xradius.toml", "usr/share/doc/xradius/examples/", "644"],
+    ["../../README.md", "usr/share/doc/xradius/", "644"],
+]
+systemd-units = { unit-name = "xradiusd", unit-scripts = "../../packaging/", enable = true, start = false }
