@@ -40,7 +40,12 @@ pub struct Config {
 pub struct ServerConfig {
     #[serde(default = "default_workers")]
     pub workers: usize,
-    /// Extra dictionary files loaded on top of the embedded set.
+    /// FreeRADIUS dictionary to load on top of the embedded set: `"auto"` (use an
+    /// installed one if found, e.g. from the `freeradius-common` package), `"off"`,
+    /// or the path of its main `dictionary` file.
+    #[serde(default = "default_freeradius")]
+    pub freeradius_dictionary: String,
+    /// Extra dictionary files loaded last (they override earlier definitions).
     #[serde(default)]
     pub dictionaries: Vec<PathBuf>,
     /// Time a policy may take before the request is dropped.
@@ -58,6 +63,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             workers: default_workers(),
+            freeradius_dictionary: default_freeradius(),
             dictionaries: Vec::new(),
             deadline_ms: default_deadline_ms(),
             dedup_secs: default_dedup_secs(),
@@ -71,6 +77,9 @@ fn default_workers() -> usize {
         .map(|n| n.get())
         .unwrap_or(2)
         .min(8)
+}
+fn default_freeradius() -> String {
+    "auto".into()
 }
 fn default_deadline_ms() -> u64 {
     3000

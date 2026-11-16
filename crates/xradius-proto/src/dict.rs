@@ -106,6 +106,16 @@ pub struct Dictionary {
     vendors: Vec<VendorDef>,
     vendor_by_name: HashMap<String, usize>,
     vendor_by_id: HashMap<u32, usize>,
+    unsupported_vendors: Vec<String>,
+    skipped: usize,
+    skipped_examples: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VendorCtx {
+    None,
+    Vendor(u32),
+    Unsupported,
 }
 
 /// Core dictionaries embedded in the binary.
@@ -227,15 +237,15 @@ impl Dictionary {
         let mut pending = Vec::new();
         self.load_inner(name, read, 0, &mut pending)?;
         for (file, line, attr, vname, num) in pending {
-            let id = self
+            // Values of skipped (unsupported) attributes are skipped too.
+            let Some(id) = self
                 .by_name
                 .get(&attr.to_ascii_lowercase())
                 .map(|&i| self.attrs[i].id)
-                .ok_or_else(|| DictError::Parse {
-                    file,
-                    line,
-                    msg: format!("VALUE for unknown attribute {attr}"),
-                })?;
+            else {
+                self.note_skip(&file, line, format!("VALUE for unknown attribute {attr}"));
+                continue;
+            };
             let m = self.values.entry(id).or_default();
             m.by_name.insert(vname.to_ascii_lowercase(), num);
             m.by_num.entry(num).or_insert(vname);
@@ -257,7 +267,7 @@ impl Dictionary {
             )));
         }
         let content = read(file)?;
-        let mut vendor_ctx: Option<u32> = None;
+        let mut vendor_ctx = VendorCtx::None;
         for (i, raw) in content.lines().enumerate() {
             let lineno = i + 1;
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -292,8 +302,18 @@ impl Dictionary {
                         let mut it = fmt.split(',');
                         type_len = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
                         len_len = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-                        if !matches!(type_len, 1 | 2 | 4) || !matches!(len_len, 0..=2) {
-                            return Err(err(format!("unsupported vendor format {fmt}")));
+                        // A third field ("c", WiMAX continuation) is not supported.
+                        if !matches!(type_len, 1 | 2 | 4)
+                            || !matches!(len_len, 0..=2)
+                            || it.next().is_some()
+                        {
+                            self.note_skip(
+                                file,
+                                lineno,
+                                format!("vendor {name}: unsupported format {fmt}"),
+                            );
+                            self.unsupported_vendors.push(name.to_ascii_lowercase());
+                            continue;
                         }
                     }
                     self.add_vendor(VendorDef {
@@ -307,31 +327,62 @@ impl Dictionary {
                     let name = f
                         .get(1)
                         .ok_or_else(|| err("BEGIN-VENDOR needs a name".into()))?;
-                    let v = self
-                        .vendor(name)
-                        .ok_or_else(|| err(format!("unknown vendor {name}")))?;
-                    vendor_ctx = Some(v.id);
+                    // `format=Extended-Vendor-Specific-N` (RFC 6929 vendor space) is not supported.
+                    vendor_ctx = if f.get(2).is_some()
+                        || self
+                            .unsupported_vendors
+                            .contains(&name.to_ascii_lowercase())
+                    {
+                        self.note_skip(
+                            file,
+                            lineno,
+                            format!("vendor block {name} uses an unsupported format"),
+                        );
+                        VendorCtx::Unsupported
+                    } else {
+                        let v = self
+                            .vendor(name)
+                            .ok_or_else(|| err(format!("unknown vendor {name}")))?;
+                        VendorCtx::Vendor(v.id)
+                    };
                 }
-                "END-VENDOR" => vendor_ctx = None,
+                "END-VENDOR" => vendor_ctx = VendorCtx::None,
                 "ATTRIBUTE" => {
                     let (name, num, typ) = match (f.get(1), f.get(2), f.get(3)) {
                         (Some(n), Some(c), Some(t)) => (*n, *c, *t),
                         _ => return Err(err("ATTRIBUTE needs name, number and type".into())),
                     };
-                    if num.contains('.') || typ.eq_ignore_ascii_case("tlv") {
-                        continue; // TLV children are not supported yet
+                    if vendor_ctx == VendorCtx::Unsupported {
+                        continue;
+                    }
+                    if num.contains('.') {
+                        self.note_skip(
+                            file,
+                            lineno,
+                            format!("{name}: TLV/extended attribute {num}"),
+                        );
+                        continue;
                     }
                     let code = parse_num(num).ok_or_else(|| err(format!("bad number {num}")))?;
-                    let typ =
-                        DataType::parse(typ).ok_or_else(|| err(format!("unknown type {typ}")))?;
+                    let Some(dtype) = DataType::parse(typ) else {
+                        self.note_skip(file, lineno, format!("{name}: unsupported type {typ}"));
+                        continue;
+                    };
                     let mut def = AttrDef {
                         name: name.to_string(),
-                        id: AttrId::vsa(vendor_ctx.unwrap_or(0), code as u32),
-                        typ,
+                        id: AttrId::vsa(
+                            match vendor_ctx {
+                                VendorCtx::Vendor(v) => v,
+                                _ => 0,
+                            },
+                            code as u32,
+                        ),
+                        typ: dtype,
                         has_tag: false,
                         encrypt: Encrypt::None,
                         concat: false,
                     };
+                    let mut supported = true;
                     if let Some(extra) = f.get(4) {
                         for flag in extra.split(',') {
                             match flag {
@@ -339,15 +390,33 @@ impl Dictionary {
                                 "concat" => def.concat = true,
                                 "encrypt=1" => def.encrypt = Encrypt::UserPassword,
                                 "encrypt=2" => def.encrypt = Encrypt::Salted,
-                                "array" | "virtual" | "internal" => {}
+                                "array" | "virtual" | "internal" | "secret" => {}
                                 other => match self.vendor(other) {
                                     Some(v) => def.id.vendor = v.id,
-                                    None => return Err(err(format!("unknown flag {other}"))),
+                                    None if other.contains('=') => {
+                                        // e.g. encrypt=3 (Ascend): keep the attribute, value stays raw.
+                                        self.note_skip(
+                                            file,
+                                            lineno,
+                                            format!("{name}: unsupported flag {other}"),
+                                        );
+                                        supported = !other.starts_with("format");
+                                    }
+                                    None => {
+                                        self.note_skip(
+                                            file,
+                                            lineno,
+                                            format!("{name}: unknown flag or vendor {other}"),
+                                        );
+                                        supported = false;
+                                    }
                                 },
                             }
                         }
                     }
-                    self.add_attr(def);
+                    if supported {
+                        self.add_attr(def);
+                    }
                 }
                 "VALUE" => {
                     let (attr, vname, num) = match (f.get(1), f.get(2), f.get(3)) {
@@ -363,13 +432,32 @@ impl Dictionary {
                         num,
                     ));
                 }
-                // FreeRADIUS v3 directives without meaning for the codec.
+                // FreeRADIUS directives without meaning for the codec (v3 TLVs, v4 syntax).
                 "BEGIN-TLV" | "END-TLV" | "PROTOCOL" | "BEGIN-PROTOCOL" | "END-PROTOCOL"
-                | "FLAGS" => {}
+                | "FLAGS" | "ALIAS" | "ENUM" | "DEFINE" | "MEMBER" | "STRUCT" | "BEGIN" | "END" => {
+                    self.note_skip(file, lineno, format!("directive {}", f[0]))
+                }
                 other => return Err(err(format!("unknown keyword {other}"))),
             }
         }
         Ok(())
+    }
+
+    fn note_skip(&mut self, file: &str, line: usize, what: String) {
+        self.skipped += 1;
+        if self.skipped_examples.len() < 20 {
+            self.skipped_examples.push(format!("{file}:{line}: {what}"));
+        }
+    }
+
+    /// Number of definitions skipped because they use unsupported features.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    /// Up to 20 examples of skipped definitions, as `file:line: reason`.
+    pub fn skipped_examples(&self) -> &[String] {
+        &self.skipped_examples
     }
 
     fn add_vendor(&mut self, v: VendorDef) {
@@ -462,16 +550,47 @@ mod tests {
     fn parse_errors_carry_location() {
         let mut d = Dictionary::new();
         let e = d
-            .load_with("x", &mut |_| Ok("ATTRIBUTE Foo 1 nonsense\n".to_string()))
+            .load_with("x", &mut |_| Ok("\nATTRIBUTE Foo one string\n".to_string()))
             .unwrap_err();
         assert_eq!(
             e,
             DictError::Parse {
                 file: "x".into(),
-                line: 1,
-                msg: "unknown type nonsense".into()
+                line: 2,
+                msg: "bad number one".into()
             }
         );
+    }
+
+    #[test]
+    fn freeradius_v3_constructs_are_skipped() {
+        let src = r"
+VENDOR		WiMAX		24757	format=1,1,c
+BEGIN-VENDOR	WiMAX
+ATTRIBUTE	WiMAX-Capability	1	tlv
+ATTRIBUTE	WiMAX-Release		1.1	string
+END-VENDOR	WiMAX
+ATTRIBUTE	Extended-Attribute-1	241	extended
+ATTRIBUTE	Frag-Status		241.1	integer
+VALUE	Frag-Status	Reserved	0
+VENDOR		Example		4242
+BEGIN-VENDOR	Example	format=Extended-Vendor-Specific-1
+ATTRIBUTE	Example-Ext		1	string
+END-VENDOR	Example
+ATTRIBUTE	Ascend-Send-Secret	214	string	encrypt=3
+ATTRIBUTE	Auth-Type		1000	integer
+VALUE	Auth-Type	Accept	254
+BEGIN-TLV	Foo
+END-TLV		Foo
+";
+        let mut d = Dictionary::new();
+        d.load_with("fr", &mut |_| Ok(src.to_string())).unwrap();
+        assert!(d.vendor("WiMAX").is_none());
+        assert!(d.attr("Example-Ext").is_none());
+        assert!(d.attr("Frag-Status").is_none());
+        assert!(d.attr("Ascend-Send-Secret").is_some());
+        assert_eq!(d.value_num(AttrId::std(1000), "Accept"), Some(254));
+        assert!(d.skipped() >= 6, "{:?}", d.skipped_examples());
     }
 
     #[test]

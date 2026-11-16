@@ -2,6 +2,10 @@
 
 [server]
 workers = 4
+# "auto" loads an installed FreeRADIUS dictionary (Debian/Ubuntu: freeradius-common,
+# /usr/share/freeradius/dictionary) on top of the embedded set; "off" or a path also work.
+freeradius_dictionary = "auto"
+# dictionaries = ["/etc/xradius/dictionary.local"]
 deadline_ms = 3000
 
 [[listener]]

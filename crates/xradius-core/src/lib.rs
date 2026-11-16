@@ -3,6 +3,7 @@
 pub mod client;
 pub mod config;
 pub mod dedup;
+pub mod dictionary;
 pub mod request;
 pub mod server;
 pub mod static_policy;

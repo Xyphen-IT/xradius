@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use clap::{Parser, Subcommand};
+use xradius_core::dictionary::DictionaryReport;
 use xradius_core::static_policy::StaticPolicyFactory;
 use xradius_core::{ClientTable, Config};
 use xradius_proto::Dictionary;
@@ -35,6 +36,7 @@ enum Command {
 }
 
 struct Loaded {
+    report: DictionaryReport,
     cfg: Config,
     dict: Arc<Dictionary>,
     clients: Arc<ClientTable>,
@@ -43,11 +45,7 @@ struct Loaded {
 
 fn load(path: &Path) -> anyhow::Result<Loaded> {
     let cfg = Config::load(path)?;
-    let mut dict = Dictionary::embedded().context("embedded dictionary")?;
-    for d in &cfg.server.dictionaries {
-        dict.load_file(d)
-            .with_context(|| format!("dictionary {}", d.display()))?;
-    }
+    let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
     let clients = ClientTable::from_config(&cfg.clients)?;
     let factory =
         StaticPolicyFactory::from_config(&dict, &cfg.policies).map_err(anyhow::Error::msg)?;
@@ -57,6 +55,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
         }
     }
     Ok(Loaded {
+        report,
         cfg,
         dict: Arc::new(dict),
         clients: Arc::new(clients),
@@ -75,11 +74,13 @@ fn main() -> anyhow::Result<()> {
                 l.clients.len(),
                 l.cfg.policies.len()
             );
+            print_dictionary(&l.report, true);
             Ok(())
         }
         Command::Run { json } => {
             init_logging(json);
             let l = load(&cli.config)?;
+            print_dictionary(&l.report, false);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .thread_name("xradius-io")
                 .enable_all()
@@ -92,6 +93,25 @@ fn main() -> anyhow::Result<()> {
                 anyhow::Ok(())
             })
         }
+    }
+}
+
+fn print_dictionary(r: &DictionaryReport, verbose: bool) {
+    let fr = r
+        .freeradius
+        .as_ref()
+        .map_or_else(|| "none".to_string(), |p| p.display().to_string());
+    if verbose {
+        println!(
+            "dictionaries: embedded, FreeRADIUS: {fr}, site files: {}, skipped definitions: {}",
+            r.site_files.len(),
+            r.skipped
+        );
+        for e in &r.skipped_examples {
+            println!("  skipped {e}");
+        }
+    } else {
+        tracing::info!(freeradius = %fr, site_files = r.site_files.len(), skipped = r.skipped, "dictionaries loaded");
     }
 }
 
