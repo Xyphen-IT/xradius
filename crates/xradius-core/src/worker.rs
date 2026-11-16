@@ -48,10 +48,22 @@ pub(crate) struct Shared {
     pub dedup_ttl: Duration,
 }
 
+/// Two-phase policy reload: every worker prepares a new generation, then all commit
+/// or all abort.
+pub(crate) enum Control {
+    Prepare(
+        Arc<dyn PolicyFactory>,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    ),
+    Commit,
+    Abort,
+}
+
 /// Starts worker `index`. Returns once the policy instance was created (or failed).
 pub(crate) fn spawn(
     index: usize,
     mut rx: mpsc::Receiver<Job>,
+    mut control: mpsc::UnboundedReceiver<Control>,
     shared: Arc<Shared>,
     factory: Arc<dyn PolicyFactory>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
@@ -71,7 +83,7 @@ pub(crate) fn spawn(
             };
             let local = tokio::task::LocalSet::new();
             local.block_on(&rt, async move {
-                let policy: Rc<dyn Policy> = match factory.create(index) {
+                let mut policy: Rc<dyn Policy> = match factory.create(index) {
                     Ok(p) => Rc::from(p),
                     Err(e) => {
                         let _ = ready_tx.send(Err(format!("worker {index}: policy: {e}")));
@@ -80,13 +92,34 @@ pub(crate) fn spawn(
                 };
                 let _ = ready_tx.send(Ok(()));
                 let dedup = Rc::new(RefCell::new(DedupTable::new(shared.dedup_ttl)));
-                while let Some(job) = rx.recv().await {
-                    tokio::task::spawn_local(handle_job(
-                        job,
-                        policy.clone(),
-                        dedup.clone(),
-                        shared.clone(),
-                    ));
+                let mut pending: Option<Rc<dyn Policy>> = None;
+                let mut control_open = true;
+                loop {
+                    tokio::select! {
+                        job = rx.recv() => {
+                            let Some(job) = job else { break };
+                            // In-flight requests keep the generation they started with.
+                            tokio::task::spawn_local(handle_job(
+                                job,
+                                policy.clone(),
+                                dedup.clone(),
+                                shared.clone(),
+                            ));
+                        }
+                        ctl = control.recv(), if control_open => match ctl {
+                            Some(Control::Prepare(f, done)) => {
+                                let r = f.create(index).map(|p| pending = Some(Rc::from(p)));
+                                let _ = done.send(r.map_err(|e| format!("worker {index}: {e}")));
+                            }
+                            Some(Control::Commit) => {
+                                if let Some(p) = pending.take() {
+                                    policy = p;
+                                }
+                            }
+                            Some(Control::Abort) => pending = None,
+                            None => control_open = false,
+                        },
+                    }
                 }
             });
             // Let in-flight requests finish after the queue closed.

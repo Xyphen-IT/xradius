@@ -334,3 +334,79 @@ fn bad_policies_fail_at_load() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn write_version(dir: &std::path::Path, body: &str) {
+    std::fs::write(
+        dir.join("reload.lua"),
+        format!(
+            r#"local radius = require("radius")
+return radius.policy {{ authorize = {{ function(req)
+  req.control.auth_type = "accept"
+  time.sleep_ms(20)
+  {body}
+  return "ok"
+end }} }}"#
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_under_load_loses_nothing() {
+    let dir = std::env::temp_dir().join(format!("xradius-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write_version(&dir, r#"req.reply["Reply-Message"] = "v0""#);
+    let mut cfg = config("reload", 2, "");
+    cfg.base_dir = dir.clone();
+    let (h, dict) = start(&cfg).await;
+    let h = Arc::new(h);
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut load = Vec::new();
+    for _ in 0..4 {
+        let (h, dict, stop) = (h.clone(), dict.clone(), stop.clone());
+        load.push(tokio::spawn(async move {
+            let c = TestClient::new(dict).await;
+            let (mut sent, mut lost, mut id) = (0u32, 0u32, 0u8);
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                id = id.wrapping_add(1);
+                sent += 1;
+                match ask(&c, &h, id, &[("User-Name", "x")]).await {
+                    Some((Code::ACCESS_ACCEPT, _)) => {}
+                    _ => lost += 1,
+                }
+            }
+            (sent, lost)
+        }));
+    }
+
+    for v in 1..=5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write_version(&dir, &format!(r#"req.reply["Reply-Message"] = "v{v}""#));
+        let f = LuaPolicyFactory::from_config(&cfg).unwrap();
+        h.reload(Arc::new(f)).await.unwrap();
+    }
+    // A broken version is refused and the running one keeps serving.
+    write_version(&dir, "this is not lua");
+    let f = LuaPolicyFactory::from_config(&cfg).unwrap();
+    assert!(h.reload(Arc::new(f)).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut sent, mut lost) = (0, 0);
+    for l in load {
+        let (s, l) = l.await.unwrap();
+        sent += s;
+        lost += l;
+    }
+    assert!(sent > 100, "only {sent} requests");
+    assert_eq!(lost, 0, "{lost} of {sent} requests lost");
+
+    let c = TestClient::new(dict.clone()).await;
+    let (_, avps) = ask(&c, &h, 1, &[("User-Name", "x")]).await.unwrap();
+    assert_eq!(text(&dict, &avps, "Reply-Message").unwrap(), "v5");
+    let stats = h.stats();
+    assert_eq!((stats.reloads, stats.reload_failures), (5, 1));
+    Arc::into_inner(h).unwrap().shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

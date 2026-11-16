@@ -99,14 +99,44 @@ fn main() -> anyhow::Result<()> {
                 .thread_name("xradius-io")
                 .enable_all()
                 .build()?;
+            let path = cli.config.clone();
             rt.block_on(async move {
                 let handle = xradius_core::start(&l.cfg, l.dict, l.clients, l.factory).await?;
-                wait_for_shutdown().await;
+                let mut signals = Signals::new();
+                loop {
+                    match signals.next().await {
+                        Signal::Stop => break,
+                        Signal::Reload => reload(&handle, &path).await,
+                    }
+                }
                 tracing::info!("shutting down");
                 handle.shutdown().await;
                 anyhow::Ok(())
             })
         }
+    }
+}
+
+/// Reloads policies. Clients, listeners and dictionaries still need a restart.
+async fn reload(handle: &xradius_core::ServerHandle, path: &Path) {
+    tracing::info!("reloading policies");
+    let p = path.to_path_buf();
+    let loaded = match tokio::task::spawn_blocking(move || load(&p)).await {
+        Ok(Ok(l)) => l,
+        Ok(Err(e)) => {
+            tracing::error!(error = %format!("{e:#}"), "reload failed; keeping the running configuration");
+            return;
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "reload failed");
+            return;
+        }
+    };
+    match handle.reload(loaded.factory).await {
+        Ok(()) => tracing::info!(
+            "policies reloaded (client, listener and dictionary changes need a restart)"
+        ),
+        Err(e) => tracing::error!(error = %e, "reload failed; keeping the running policies"),
     }
 }
 
@@ -140,17 +170,41 @@ fn init_logging(json: bool) {
     }
 }
 
-async fn wait_for_shutdown() {
+enum Signal {
+    Stop,
+    Reload,
+}
+
+/// SIGTERM/ctrl-c stop, SIGHUP reloads. Created once so no signal is missed between waits.
+struct Signals {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            return;
+    streams: Option<(tokio::signal::unix::Signal, tokio::signal::unix::Signal)>,
+}
+
+impl Signals {
+    fn new() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let streams = signal(SignalKind::terminate())
+                .and_then(|t| Ok((t, signal(SignalKind::hangup())?)))
+                .ok();
+            Self { streams }
         }
+        #[cfg(not(unix))]
+        Self {}
     }
-    let _ = tokio::signal::ctrl_c().await;
+
+    async fn next(&mut self) -> Signal {
+        #[cfg(unix)]
+        if let Some((term, hup)) = self.streams.as_mut() {
+            return tokio::select! {
+                _ = tokio::signal::ctrl_c() => Signal::Stop,
+                _ = term.recv() => Signal::Stop,
+                _ = hup.recv() => Signal::Reload,
+            };
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        Signal::Stop
+    }
 }

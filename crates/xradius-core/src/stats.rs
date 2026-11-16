@@ -38,6 +38,8 @@ counters!(
     policy_dropped,
     policy_timeouts,
     send_errors,
+    reloads,
+    reload_failures,
 );
 
 pub fn inc(c: &AtomicU64) {

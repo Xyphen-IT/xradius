@@ -16,7 +16,7 @@ use crate::client::{Client, ClientTable};
 use crate::config::{Config, ListenerKind};
 use crate::request::PolicyFactory;
 use crate::stats::{Stats, StatsSnapshot, inc};
-use crate::worker::{self, Job, ListenerInfo, Shared};
+use crate::worker::{self, Control, Job, ListenerInfo, Shared};
 
 #[derive(Debug, Error)]
 pub enum StartError {
@@ -38,6 +38,8 @@ pub struct ServerHandle {
     shutdown: watch::Sender<bool>,
     listeners: Vec<tokio::task::JoinHandle<()>>,
     workers: Vec<std::thread::JoinHandle<()>>,
+    control: Vec<mpsc::UnboundedSender<Control>>,
+    reloading: tokio::sync::Mutex<()>,
 }
 
 impl ServerHandle {
@@ -48,6 +50,45 @@ impl ServerHandle {
 
     pub fn stats(&self) -> StatsSnapshot {
         self.stats.snapshot()
+    }
+
+    /// Replaces the policies on every worker. Each worker builds the new generation
+    /// alongside the current one; only if all succeed is it swapped in. Requests in
+    /// flight finish on the generation they started with.
+    pub async fn reload(&self, factory: Arc<dyn PolicyFactory>) -> Result<(), String> {
+        let _guard = self.reloading.lock().await;
+        let mut waits = Vec::with_capacity(self.control.len());
+        for c in &self.control {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if c.send(Control::Prepare(factory.clone(), tx)).is_err() {
+                return Err("worker stopped".into());
+            }
+            waits.push(rx);
+        }
+        let mut errors = Vec::new();
+        for w in waits {
+            match w.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => errors.push(e),
+                Err(_) => errors.push("worker stopped".into()),
+            }
+        }
+        let commit = errors.is_empty();
+        for c in &self.control {
+            let _ = c.send(if commit {
+                Control::Commit
+            } else {
+                Control::Abort
+            });
+        }
+        if commit {
+            inc(&self.stats.reloads);
+            Ok(())
+        } else {
+            inc(&self.stats.reload_failures);
+            errors.dedup();
+            Err(errors.join("; "))
+        }
     }
 
     /// Stops listening, lets in-flight requests finish, and joins the workers.
@@ -83,12 +124,16 @@ pub async fn start(
 
     let mut senders = Vec::with_capacity(cfg.server.workers);
     let mut workers = Vec::with_capacity(cfg.server.workers);
+    let mut control = Vec::with_capacity(cfg.server.workers);
     for i in 0..cfg.server.workers {
         let (tx, rx) = mpsc::channel(cfg.server.worker_queue);
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         workers.push(
-            worker::spawn(i, rx, shared.clone(), factory.clone()).map_err(StartError::Worker)?,
+            worker::spawn(i, rx, ctl_rx, shared.clone(), factory.clone())
+                .map_err(StartError::Worker)?,
         );
         senders.push(tx);
+        control.push(ctl_tx);
     }
     let senders: Arc<[mpsc::Sender<Job>]> = senders.into();
 
@@ -131,6 +176,8 @@ pub async fn start(
         shutdown,
         listeners,
         workers,
+        control,
+        reloading: tokio::sync::Mutex::new(()),
     })
 }
 
