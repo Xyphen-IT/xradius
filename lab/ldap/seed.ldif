@@ -1,0 +1,17 @@
+dn: ou=people,dc=lab,dc=local
+objectClass: organizationalUnit
+ou: people
+
+dn: uid=carol,ou=people,dc=lab,dc=local
+objectClass: inetOrgPerson
+uid: carol
+cn: Carol
+sn: Lab
+userPassword: ldap-carol-pw
+employeeType: staff
+
+dn: cn=radius,dc=lab,dc=local
+objectClass: simpleSecurityObject
+objectClass: organizationalRole
+cn: radius
+userPassword: lab-radius-bind

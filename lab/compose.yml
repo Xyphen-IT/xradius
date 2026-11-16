@@ -27,6 +27,10 @@ services:
       retries: 30
     networks: { lab: { ipv4_address: 10.213.77.40 } }
 
+  ldap:
+    build: { context: ., dockerfile: Dockerfile.ldap }
+    networks: { lab: { ipv4_address: 10.213.77.50 } }
+
   netbox:
     image: python:3.13-alpine
     command: ["python3", "-I", "/lab/fake-netbox.py", "8000"]
@@ -40,6 +44,7 @@ services:
     tmpfs: ["/var/lib/xradius"]
     networks: { lab: { ipv4_address: 10.213.77.20 } }
     depends_on:
+      ldap: { condition: service_started }
       netbox: { condition: service_started }
       postgres: { condition: service_healthy }
 

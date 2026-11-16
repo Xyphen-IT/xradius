@@ -36,6 +36,10 @@ run "PEAP unknown user" FAILURE 'eap=PEAP' 'identity="mallory"' 'anonymous_ident
   'password="x"' 'phase2="auth=MSCHAPV2"' "ca_cert=\"$PKI/ca.pem\""
 VLAN=1 run "TTLS-PAP" SUCCESS 'eap=TTLS' 'identity="bob"' 'anonymous_identity="anonymous"' \
   'password="builder"' 'phase2="auth=PAP"' "ca_cert=\"$PKI/ca.pem\""
+VLAN=1 run "TTLS-PAP against LDAP (bind as the user)" SUCCESS 'eap=TTLS' 'identity="carol"' \
+  'anonymous_identity="anonymous"' 'password="ldap-carol-pw"' 'phase2="auth=PAP"' "ca_cert=\"$PKI/ca.pem\""
+run "TTLS-PAP against LDAP, wrong password" FAILURE 'eap=TTLS' 'identity="carol"' \
+  'anonymous_identity="anonymous"' 'password="nope"' 'phase2="auth=PAP"' "ca_cert=\"$PKI/ca.pem\""
 run "TTLS-PAP wrong password" FAILURE 'eap=TTLS' 'identity="bob"' 'anonymous_identity="anonymous"' \
   'password="nope"' 'phase2="auth=PAP"' "ca_cert=\"$PKI/ca.pem\""
 VLAN=1 run "TTLS-MSCHAPv2" SUCCESS 'eap=TTLS' 'identity="alice"' 'anonymous_identity="anonymous"' \
