@@ -1,0 +1,262 @@
+//! TOML configuration: what the process needs before any policy runs, plus credentials.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use ipnet::IpNet;
+use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid configuration: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default, rename = "listener")]
+    pub listeners: Vec<ListenerConfig>,
+    #[serde(default, rename = "client")]
+    pub clients: Vec<ClientConfig>,
+    /// Policy name → policy-specific settings, interpreted by the policy factory.
+    #[serde(default, rename = "policy")]
+    pub policies: BTreeMap<String, toml::Table>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default = "default_workers")]
+    pub workers: usize,
+    /// Extra dictionary files loaded on top of the embedded set.
+    #[serde(default)]
+    pub dictionaries: Vec<PathBuf>,
+    /// Time a policy may take before the request is dropped.
+    #[serde(default = "default_deadline_ms")]
+    pub deadline_ms: u64,
+    /// How long a reply is kept to answer retransmits.
+    #[serde(default = "default_dedup_secs")]
+    pub dedup_secs: u64,
+    /// Maximum requests queued per worker.
+    #[serde(default = "default_queue")]
+    pub worker_queue: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            workers: default_workers(),
+            dictionaries: Vec::new(),
+            deadline_ms: default_deadline_ms(),
+            dedup_secs: default_dedup_secs(),
+            worker_queue: default_queue(),
+        }
+    }
+}
+
+fn default_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .min(8)
+}
+fn default_deadline_ms() -> u64 {
+    3000
+}
+fn default_dedup_secs() -> u64 {
+    30
+}
+fn default_queue() -> usize {
+    1024
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListenerKind {
+    Auth,
+    Acct,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerConfig {
+    pub name: String,
+    pub bind: SocketAddr,
+    #[serde(rename = "type")]
+    pub kind: ListenerKind,
+    pub policy: String,
+}
+
+/// Message-Authenticator requirement for a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(untagged)]
+pub enum RequireMa {
+    Bool(bool),
+    #[default]
+    #[serde(skip)]
+    AutoDefault,
+    Mode(MaMode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MaMode {
+    Auto,
+}
+
+/// Normalised Message-Authenticator policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaPolicy {
+    Required,
+    Optional,
+    /// Required once the client has sent a valid one.
+    Auto,
+}
+
+impl From<RequireMa> for MaPolicy {
+    fn from(r: RequireMa) -> Self {
+        match r {
+            RequireMa::Bool(true) => MaPolicy::Required,
+            RequireMa::Bool(false) => MaPolicy::Optional,
+            RequireMa::AutoDefault | RequireMa::Mode(MaMode::Auto) => MaPolicy::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientConfig {
+    pub name: String,
+    pub networks: Vec<IpNet>,
+    /// File holding the shared secret (trailing newline stripped).
+    pub secret_file: Option<PathBuf>,
+    /// Inline secret; for development only.
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub require_message_authenticator: RequireMa,
+    pub nas_type: Option<String>,
+    /// Overrides the listener's policy for this client.
+    pub policy: Option<String>,
+    pub rate_limit_pps: Option<u32>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let cfg = Self::parse(&text)?;
+        Ok(cfg)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: String| Err(ConfigError::Invalid(m));
+        if self.listeners.is_empty() {
+            return bad("at least one [[listener]] is required".into());
+        }
+        if self.server.workers == 0 {
+            return bad("server.workers must be at least 1".into());
+        }
+        let known = |p: &str| self.policies.contains_key(p);
+        for l in &self.listeners {
+            if !known(&l.policy) {
+                return bad(format!(
+                    "listener {} uses unknown policy {}",
+                    l.name, l.policy
+                ));
+            }
+        }
+        for c in &self.clients {
+            if c.secret.is_none() == c.secret_file.is_none() {
+                return bad(format!(
+                    "client {}: set exactly one of secret or secret_file",
+                    c.name
+                ));
+            }
+            if c.networks.is_empty() {
+                return bad(format!("client {}: networks is empty", c.name));
+            }
+            if let Some(p) = &c.policy {
+                if !known(p) {
+                    return bad(format!("client {} uses unknown policy {p}", c.name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+[server]
+workers = 2
+
+[[listener]]
+name = "auth"
+bind = "127.0.0.1:1812"
+type = "auth"
+policy = "mab"
+
+[[client]]
+name = "switches"
+networks = ["10.20.0.0/24", "2001:db8::/32"]
+secret = "testing123"
+require_message_authenticator = "auto"
+nas_type = "fs"
+
+[[client]]
+name = "legacy"
+networks = ["10.30.0.1/32"]
+secret_file = "/etc/xradius/secrets/legacy"
+require_message_authenticator = false
+
+[policy.mab]
+preset = "static"
+"#;
+
+    #[test]
+    fn parses_sample() {
+        let c = Config::parse(SAMPLE).unwrap();
+        assert_eq!(c.server.workers, 2);
+        assert_eq!(c.listeners[0].kind, ListenerKind::Auth);
+        assert_eq!(
+            MaPolicy::from(c.clients[0].require_message_authenticator),
+            MaPolicy::Auto
+        );
+        assert_eq!(
+            MaPolicy::from(c.clients[1].require_message_authenticator),
+            MaPolicy::Optional
+        );
+        assert!(c.policies.contains_key("mab"));
+    }
+
+    #[test]
+    fn rejects_unknown_policy_and_fields() {
+        assert!(Config::parse(&SAMPLE.replace("policy = \"mab\"", "policy = \"nope\"")).is_err());
+        assert!(Config::parse(&SAMPLE.replace("nas_type", "nas_typo")).is_err());
+    }
+}

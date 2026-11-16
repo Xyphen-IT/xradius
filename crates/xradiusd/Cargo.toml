@@ -9,6 +9,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+xradius-proto.workspace = true
 xradius-core.workspace = true
 xradius-lua.workspace = true
 tokio.workspace = true

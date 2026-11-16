@@ -26,7 +26,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
-ipnet = "2.10"
+ipnet = { version = "2.10", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
 

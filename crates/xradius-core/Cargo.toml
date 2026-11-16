@@ -16,6 +16,11 @@ tracing.workspace = true
 serde.workspace = true
 toml.workspace = true
 ipnet.workspace = true
+rand.workspace = true
+subtle.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,229 @@
+//! Listeners, dispatch to workers, rate limiting and shutdown.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, watch};
+use xradius_proto::Code;
+use xradius_proto::packet::{HEADER_LEN, MAX_PACKET_LEN};
+
+use crate::client::{Client, ClientTable};
+use crate::config::{Config, ListenerKind};
+use crate::request::PolicyFactory;
+use crate::stats::{Stats, StatsSnapshot, inc};
+use crate::worker::{self, Job, ListenerInfo, Shared};
+
+#[derive(Debug, Error)]
+pub enum StartError {
+    #[error("cannot bind listener {name} on {addr}: {source}")]
+    Bind {
+        name: String,
+        addr: SocketAddr,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Worker(String),
+}
+
+/// A running server.
+#[derive(Debug)]
+pub struct ServerHandle {
+    addrs: Vec<(String, SocketAddr)>,
+    stats: Arc<Stats>,
+    shutdown: watch::Sender<bool>,
+    listeners: Vec<tokio::task::JoinHandle<()>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    /// Bound address of the listener named `name`.
+    pub fn addr(&self, name: &str) -> Option<SocketAddr> {
+        self.addrs.iter().find(|(n, _)| n == name).map(|(_, a)| *a)
+    }
+
+    pub fn stats(&self) -> StatsSnapshot {
+        self.stats.snapshot()
+    }
+
+    /// Stops listening, lets in-flight requests finish, and joins the workers.
+    pub async fn shutdown(self) {
+        let _ = self.shutdown.send(true);
+        for l in self.listeners {
+            let _ = l.await;
+        }
+        let workers = self.workers;
+        let _ = tokio::task::spawn_blocking(move || {
+            for w in workers {
+                let _ = w.join();
+            }
+        })
+        .await;
+    }
+}
+
+/// Starts listeners and workers on the current (multi-thread) runtime.
+pub async fn start(
+    cfg: &Config,
+    dict: Arc<xradius_proto::Dictionary>,
+    clients: Arc<ClientTable>,
+    factory: Arc<dyn PolicyFactory>,
+) -> Result<ServerHandle, StartError> {
+    let stats = Arc::new(Stats::default());
+    let shared = Arc::new(Shared {
+        dict,
+        stats: stats.clone(),
+        deadline: Duration::from_millis(cfg.server.deadline_ms),
+        dedup_ttl: Duration::from_secs(cfg.server.dedup_secs),
+    });
+
+    let mut senders = Vec::with_capacity(cfg.server.workers);
+    let mut workers = Vec::with_capacity(cfg.server.workers);
+    for i in 0..cfg.server.workers {
+        let (tx, rx) = mpsc::channel(cfg.server.worker_queue);
+        workers.push(
+            worker::spawn(i, rx, shared.clone(), factory.clone()).map_err(StartError::Worker)?,
+        );
+        senders.push(tx);
+    }
+    let senders: Arc<[mpsc::Sender<Job>]> = senders.into();
+
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let mut addrs = Vec::new();
+    let mut listeners = Vec::new();
+    for l in &cfg.listeners {
+        let socket = UdpSocket::bind(l.bind)
+            .await
+            .map_err(|source| StartError::Bind {
+                name: l.name.clone(),
+                addr: l.bind,
+                source,
+            })?;
+        let local = socket.local_addr().map_err(|source| StartError::Bind {
+            name: l.name.clone(),
+            addr: l.bind,
+            source,
+        })?;
+        addrs.push((l.name.clone(), local));
+        tracing::info!(listener = %l.name, addr = %local, kind = ?l.kind, "listening");
+        let info = Arc::new(ListenerInfo {
+            name: Arc::from(l.name.as_str()),
+            kind: l.kind,
+            policy: Arc::from(l.policy.as_str()),
+            socket: Arc::new(socket),
+        });
+        listeners.push(tokio::spawn(listen(
+            info,
+            clients.clone(),
+            senders.clone(),
+            stats.clone(),
+            shutdown_rx.clone(),
+        )));
+    }
+
+    Ok(ServerHandle {
+        addrs,
+        stats,
+        shutdown,
+        listeners,
+        workers,
+    })
+}
+
+#[derive(Debug)]
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+async fn listen(
+    info: Arc<ListenerInfo>,
+    clients: Arc<ClientTable>,
+    workers: Arc<[mpsc::Sender<Job>]>,
+    stats: Arc<Stats>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut buf = vec![0u8; MAX_PACKET_LEN];
+    let mut buckets: HashMap<usize, Bucket> = HashMap::new();
+    loop {
+        let (len, src) = tokio::select! {
+            _ = shutdown.changed() => break,
+            r = info.socket.recv_from(&mut buf) => match r {
+                Ok(x) => x,
+                Err(e) => {
+                    tracing::warn!(listener = %info.name, error = %e, "receive failed");
+                    continue;
+                }
+            },
+        };
+        inc(&stats.received);
+        let datagram = &buf[..len];
+        if len < HEADER_LEN {
+            inc(&stats.dropped_malformed);
+            continue;
+        }
+        if !code_allowed(info.kind, Code(datagram[0])) {
+            inc(&stats.dropped_wrong_code);
+            continue;
+        }
+        let Some(client) = clients.lookup(src.ip()) else {
+            inc(&stats.dropped_unknown_client);
+            tracing::debug!(src = %src, "request from unknown client");
+            continue;
+        };
+        if !allow(&mut buckets, &client) {
+            inc(&stats.dropped_rate_limited);
+            continue;
+        }
+        let job = Job {
+            datagram: datagram.to_vec(),
+            src,
+            client,
+            listener: info.clone(),
+            received: Instant::now(),
+        };
+        let idx = worker_index(src, workers.len());
+        if workers[idx].try_send(job).is_err() {
+            inc(&stats.dropped_queue_full);
+        }
+    }
+}
+
+fn code_allowed(kind: ListenerKind, code: Code) -> bool {
+    match kind {
+        ListenerKind::Auth => matches!(code, Code::ACCESS_REQUEST | Code::STATUS_SERVER),
+        ListenerKind::Acct => matches!(code, Code::ACCOUNTING_REQUEST | Code::STATUS_SERVER),
+    }
+}
+
+fn worker_index(src: SocketAddr, n: usize) -> usize {
+    let mut h = DefaultHasher::new();
+    src.hash(&mut h);
+    (h.finish() % n as u64) as usize
+}
+
+fn allow(buckets: &mut HashMap<usize, Bucket>, client: &Arc<Client>) -> bool {
+    let Some(pps) = client.rate_limit_pps else {
+        return true;
+    };
+    let rate = f64::from(pps);
+    let now = Instant::now();
+    let b = buckets
+        .entry(Arc::as_ptr(client) as usize)
+        .or_insert(Bucket {
+            tokens: rate,
+            last: now,
+        });
+    b.tokens = (b.tokens + now.duration_since(b.last).as_secs_f64() * rate).min(rate);
+    b.last = now;
+    if b.tokens >= 1.0 {
+        b.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}

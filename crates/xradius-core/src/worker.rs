@@ -1,0 +1,299 @@
+//! Worker threads: each runs a single-threaded runtime with its own policy instance,
+//! so policies (Lua VMs) need not be `Send`. Requests run as local tasks.
+
+use std::cell::RefCell;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use xradius_proto::crypto::MessageAuthenticator;
+use xradius_proto::{
+    Code, CryptoCtx, Dictionary, Packet, RawAttribute, decode_attributes, encode_attributes, sign,
+};
+
+use crate::client::Client;
+use crate::config::ListenerKind;
+use crate::dedup::{DedupKey, DedupTable, Seen};
+use crate::request::{Outcome, Policy, PolicyFactory, Request};
+use crate::stats::{Stats, inc};
+
+const ATTR_PROXY_STATE: u8 = 33;
+const ATTR_EAP_MESSAGE: u8 = 79;
+
+#[derive(Debug)]
+pub(crate) struct ListenerInfo {
+    pub name: Arc<str>,
+    pub kind: ListenerKind,
+    pub policy: Arc<str>,
+    pub socket: Arc<UdpSocket>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Job {
+    pub datagram: Vec<u8>,
+    pub src: SocketAddr,
+    pub client: Arc<Client>,
+    pub listener: Arc<ListenerInfo>,
+    pub received: Instant,
+}
+
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub dict: Arc<Dictionary>,
+    pub stats: Arc<Stats>,
+    pub deadline: Duration,
+    pub dedup_ttl: Duration,
+}
+
+/// Starts worker `index`. Returns once the policy instance was created (or failed).
+pub(crate) fn spawn(
+    index: usize,
+    mut rx: mpsc::Receiver<Job>,
+    shared: Arc<Shared>,
+    factory: Arc<dyn PolicyFactory>,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let handle = std::thread::Builder::new()
+        .name(format!("xradius-worker-{index}"))
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("worker {index}: runtime: {e}")));
+                    return;
+                }
+            };
+            let local = tokio::task::LocalSet::new();
+            local.block_on(&rt, async move {
+                let policy: Rc<dyn Policy> = match factory.create(index) {
+                    Ok(p) => Rc::from(p),
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("worker {index}: policy: {e}")));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                let dedup = Rc::new(RefCell::new(DedupTable::new(shared.dedup_ttl)));
+                while let Some(job) = rx.recv().await {
+                    tokio::task::spawn_local(handle_job(
+                        job,
+                        policy.clone(),
+                        dedup.clone(),
+                        shared.clone(),
+                    ));
+                }
+            });
+            // Let in-flight requests finish after the queue closed.
+            rt.block_on(local);
+        })
+        .map_err(|e| format!("worker {index}: thread: {e}"))?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(handle),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(format!("worker {index} exited during startup")),
+    }
+}
+
+async fn handle_job(
+    job: Job,
+    policy: Rc<dyn Policy>,
+    dedup: Rc<RefCell<DedupTable>>,
+    shared: Arc<Shared>,
+) {
+    let stats = &shared.stats;
+    let Ok(packet) = Packet::decode(&job.datagram) else {
+        inc(&stats.dropped_malformed);
+        return;
+    };
+    let secret = job.client.secret.expose();
+
+    let auth = sign::verify_request(&job.datagram, packet.code, secret);
+    // Blast-RADIUS concerns Access-Request; accounting is covered by its Request Authenticator.
+    let is_access = packet.code == Code::ACCESS_REQUEST;
+    let require_ma = (is_access && job.client.requires_message_authenticator())
+        || packet.code == Code::STATUS_SERVER
+        || packet.find(ATTR_EAP_MESSAGE).is_some();
+    if !auth.is_acceptable(require_ma) {
+        if auth.message_authenticator == MessageAuthenticator::Absent
+            && auth.request_authenticator.unwrap_or(true)
+        {
+            inc(&stats.dropped_missing_message_authenticator);
+        } else {
+            inc(&stats.dropped_bad_authenticator);
+        }
+        tracing::debug!(client = %job.client.name, src = %job.src, "dropping request that failed authentication");
+        return;
+    }
+    if is_access && auth.message_authenticator == MessageAuthenticator::Valid {
+        job.client.note_message_authenticator();
+    }
+
+    let key = DedupKey {
+        src: job.src,
+        identifier: packet.identifier,
+        authenticator: packet.authenticator,
+    };
+    match dedup.borrow_mut().check(key, Instant::now()) {
+        Seen::New => {}
+        Seen::InProgress | Seen::Done(None) => {
+            inc(&stats.duplicates_dropped);
+            return;
+        }
+        Seen::Done(Some(reply)) => {
+            inc(&stats.duplicates_resent);
+            send(&job, &reply, stats);
+            return;
+        }
+    }
+
+    let reply = if packet.code == Code::STATUS_SERVER {
+        inc(&stats.status_server);
+        let code = match job.listener.kind {
+            ListenerKind::Auth => Code::ACCESS_ACCEPT,
+            ListenerKind::Acct => Code::ACCOUNTING_RESPONSE,
+        };
+        encode(&packet, code, Vec::new(), secret, stats)
+    } else {
+        run_policy(&job, &packet, policy.as_ref(), &shared).await
+    };
+
+    dedup
+        .borrow_mut()
+        .complete(key, reply.clone(), Instant::now());
+    if let Some(r) = reply {
+        send(&job, &r, stats);
+    }
+}
+
+async fn run_policy(
+    job: &Job,
+    packet: &Packet,
+    policy: &dyn Policy,
+    shared: &Shared,
+) -> Option<Vec<u8>> {
+    let stats = &shared.stats;
+    let secret = job.client.secret.expose();
+    let ctx = CryptoCtx {
+        secret,
+        authenticator: &packet.authenticator,
+    };
+    let req = Request {
+        code: packet.code,
+        identifier: packet.identifier,
+        authenticator: packet.authenticator,
+        src: job.src,
+        listener: job.listener.name.clone(),
+        policy: job
+            .client
+            .policy
+            .as_deref()
+            .map_or_else(|| job.listener.policy.clone(), Arc::from),
+        client: job.client.clone(),
+        dict: shared.dict.clone(),
+        attributes: decode_attributes(&shared.dict, &packet.attributes, Some(ctx)),
+        received: job.received,
+    };
+
+    let outcome = match tokio::time::timeout(shared.deadline, policy.handle(&req)).await {
+        Ok(o) => o,
+        Err(_) => {
+            inc(&stats.policy_timeouts);
+            Outcome::Drop("deadline exceeded".into())
+        }
+    };
+
+    let is_access = packet.code == Code::ACCESS_REQUEST;
+    let (code, avps) = match outcome.clone() {
+        Outcome::Accept(a) if is_access => (Code::ACCESS_ACCEPT, a),
+        Outcome::Reject(a) if is_access => (Code::ACCESS_REJECT, a),
+        Outcome::Challenge(a) if is_access => (Code::ACCESS_CHALLENGE, a),
+        Outcome::AccountingResponse(a) if packet.code == Code::ACCOUNTING_REQUEST => {
+            (Code::ACCOUNTING_RESPONSE, a)
+        }
+        Outcome::Drop(reason) => {
+            inc(&stats.policy_dropped);
+            access_log(&req, "drop", Some(&reason));
+            return None;
+        }
+        other => {
+            inc(&stats.policy_dropped);
+            tracing::error!(policy = %req.policy, outcome = other.label(), code = %packet.code, "policy returned an outcome that does not fit the request");
+            return None;
+        }
+    };
+
+    let raw = match encode_attributes(&shared.dict, &avps, Some(ctx), &mut rand::random::<[u8; 2]>)
+    {
+        Ok(r) => r,
+        Err(e) => {
+            inc(&stats.policy_dropped);
+            tracing::error!(policy = %req.policy, error = %e, "cannot encode reply attributes");
+            return None;
+        }
+    };
+    match code {
+        Code::ACCESS_ACCEPT => inc(&stats.accepted),
+        Code::ACCESS_REJECT => inc(&stats.rejected),
+        Code::ACCESS_CHALLENGE => inc(&stats.challenged),
+        _ => inc(&stats.accounting),
+    }
+    access_log(&req, outcome.label(), None);
+    encode(packet, code, raw, secret, stats)
+}
+
+fn encode(
+    request: &Packet,
+    code: Code,
+    mut attributes: Vec<RawAttribute>,
+    secret: &[u8],
+    stats: &Stats,
+) -> Option<Vec<u8>> {
+    // RFC 2865 §5.33: Proxy-State is copied unmodified and in order into the reply.
+    attributes.extend(request.find_all(ATTR_PROXY_STATE).cloned());
+    let reply = Packet {
+        code,
+        identifier: request.identifier,
+        authenticator: [0; 16],
+        attributes,
+    };
+    let with_ma = matches!(
+        code,
+        Code::ACCESS_ACCEPT | Code::ACCESS_REJECT | Code::ACCESS_CHALLENGE
+    );
+    match sign::encode_response(&reply, &request.authenticator, secret, with_ma) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            inc(&stats.policy_dropped);
+            tracing::error!(error = %e, "cannot encode reply");
+            None
+        }
+    }
+}
+
+fn send(job: &Job, bytes: &[u8], stats: &Stats) {
+    if let Err(e) = job.listener.socket.try_send_to(bytes, job.src) {
+        inc(&stats.send_errors);
+        tracing::warn!(src = %job.src, error = %e, "cannot send reply");
+    }
+}
+
+fn access_log(req: &Request, outcome: &str, reason: Option<&str>) {
+    tracing::info!(
+        target: "xradius::access",
+        client = %req.client.name,
+        src = %req.src,
+        code = %req.code,
+        policy = %req.policy,
+        user = req.get_string("User-Name").as_deref().unwrap_or(""),
+        calling_station = req.get_string("Calling-Station-Id").as_deref().unwrap_or(""),
+        outcome,
+        reason = reason.unwrap_or(""),
+        elapsed_us = req.received.elapsed().as_micros() as u64,
+    );
+}

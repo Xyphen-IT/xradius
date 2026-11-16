@@ -1,0 +1,33 @@
+# Example xradius configuration.
+
+[server]
+workers = 4
+deadline_ms = 3000
+
+[[listener]]
+name = "auth"
+bind = "0.0.0.0:1812"
+type = "auth"
+policy = "lab"
+
+[[listener]]
+name = "acct"
+bind = "0.0.0.0:1813"
+type = "acct"
+policy = "lab"
+
+[[client]]
+name = "mgmt-switches"
+networks = ["10.20.0.0/24"]
+secret_file = "/etc/xradius/secrets/mgmt-switches"
+require_message_authenticator = "auto"
+nas_type = "fs"
+rate_limit_pps = 200
+
+[policy.lab]
+preset = "static"
+default = "reject"
+
+[[policy.lab.user]]
+name = "aa:bb:cc:dd:ee:ff"
+reply = { "Tunnel-Type" = "VLAN", "Tunnel-Medium-Type" = "IEEE-802", "Tunnel-Private-Group-Id" = "120" }
