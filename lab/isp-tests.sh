@@ -11,7 +11,7 @@ check() {
   if grep -Eq -- "$2" <<<"$3"; then pass=$((pass+1)); echo "ok   [$VENDOR] $1"
   else fail=$((fail+1)); echo "FAIL [$VENDOR] $1"; echo "     expected /$2/ in:"; sed 's/^/       /' <<<"$3"; fi
 }
-rad() { local port=$1 type=$2; shift 2; printf '%s\n' "$@" | radclient -x -r 1 -t 2 "$SRV:$port" "$type" "$SECRET" 2>&1; }
+rad() { local port=$1 type=$2; shift 2; printf '%s\n' "$@" | radclient -x -r 2 -t 2 "$SRV:$port" "$type" "$SECRET" 2>&1; }
 ME=$(hostname -i | awk '{print $1}')
 ACCT=('User-Name = "sub1"' "Acct-Session-Id = \"$VENDOR-1\"" "NAS-IP-Address = $ME")
 

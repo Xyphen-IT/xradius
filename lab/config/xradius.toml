@@ -52,6 +52,12 @@ bind = "0.0.0.0:1824"
 type = "auth"
 policy = "ipoe"
 
+[[listener]]
+name = "eap-auth"
+bind = "0.0.0.0:1830"
+type = "auth"
+policy = "eap"
+
 [[client]]
 name = "lab-nas"
 networks = ["10.213.77.30/32"]
@@ -117,6 +123,17 @@ preset = "isp-ipoe-opt82"
 db = "radius"
 subscriber_query = "SELECT * FROM lines WHERE circuit_id = $1"
 unknown = { pool = "unregistered", rate_up = 512, rate_down = 512 }
+
+[eap]
+methods = ["peap", "ttls", "tls", "md5"]
+cert_file = "pki/server.pem"
+key_file = "pki/server.key"
+ca_file = "pki/ca.pem"
+crl_files = ["pki/crl.pem"]
+
+[policy.eap]
+preset = "lua"
+script = "eap.lua"
 
 [policy.mab]
 preset = "netbox-mab"

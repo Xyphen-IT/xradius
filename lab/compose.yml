@@ -51,7 +51,7 @@ services:
   capture:
     <<: *nas
     network_mode: "service:xradiusd"
-    command: ["tshark", "-q", "-i", "eth0", "-f", "udp portrange 1812-1824 or udp port 3799", "-w", "/lab/out/lab.pcap"]
+    command: ["tshark", "-q", "-i", "eth0", "-f", "udp portrange 1812-1830 or udp port 3799", "-w", "/lab/out/lab.pcap"]
     depends_on: [xradiusd]
 
   # One BNG per NAS profile; each is a client with that nas_type.

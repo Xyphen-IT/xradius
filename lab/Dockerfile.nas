@@ -1,4 +1,4 @@
 # Test client: FreeRADIUS radclient, tshark, curl and Python for the Disconnect responder.
 FROM debian:trixie-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    freeradius-utils tshark curl python3 jq procps ca-certificates && rm -rf /var/lib/apt/lists/*
+    freeradius-utils tshark curl python3 jq procps ca-certificates eapoltest openssl && rm -rf /var/lib/apt/lists/*
