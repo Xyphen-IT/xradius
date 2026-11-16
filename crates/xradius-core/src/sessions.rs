@@ -60,14 +60,52 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// `aa:bb:cc:dd:ee:ff` without allocating.
+fn mac_buf(m: [u8; 6]) -> [u8; 17] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [b':'; 17];
+    for (i, b) in m.iter().enumerate() {
+        out[i * 3] = HEX[usize::from(b >> 4)];
+        out[i * 3 + 1] = HEX[usize::from(b & 0xf)];
+    }
+    out
+}
+
 /// Canonical store key for a MAC in any notation, else `None`.
 pub fn mac_key(s: &str) -> Option<String> {
-    parse_mac(s).map(|m| {
-        m.iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(":")
-    })
+    parse_mac(s).map(|m| String::from_utf8_lossy(&mac_buf(m)).into_owned())
+}
+
+/// A store key built without allocating in the common (MAC) case.
+enum Key {
+    Mac([u8; 17]),
+    User(String),
+}
+
+impl Key {
+    fn as_str(&self) -> &str {
+        match self {
+            Key::Mac(b) => std::str::from_utf8(b).unwrap_or(""),
+            Key::User(u) => u,
+        }
+    }
+}
+
+fn bytes<'a>(req: &'a Request, name: &str) -> Option<&'a [u8]> {
+    req.get(name).and_then(Value::as_bytes)
+}
+
+fn mac_of(b: Option<&[u8]>) -> Option<[u8; 6]> {
+    std::str::from_utf8(b?).ok().and_then(parse_mac)
+}
+
+/// Replaces `slot` only when the request carries a different value.
+fn set_text(slot: &mut Option<String>, v: Option<&[u8]>) {
+    if let Some(b) = v
+        && slot.as_deref().map(str::as_bytes) != Some(b)
+    {
+        *slot = Some(String::from_utf8_lossy(b).into_owned());
+    }
 }
 
 #[derive(Debug, Default)]
@@ -129,22 +167,22 @@ impl SessionStore {
         }
     }
 
-    fn key(req: &Request) -> Option<String> {
-        let station = text(req, "Calling-Station-Id");
-        let user = text(req, "User-Name");
-        station
-            .as_deref()
-            .and_then(mac_key)
-            .or_else(|| user.as_deref().and_then(mac_key))
-            .or_else(|| user.map(|u| format!("user:{u}")))
+    fn key(req: &Request) -> Option<Key> {
+        let user = bytes(req, "User-Name");
+        mac_of(bytes(req, "Calling-Station-Id"))
+            .or_else(|| mac_of(user))
+            .map(|m| Key::Mac(mac_buf(m)))
+            .or_else(|| user.map(|u| Key::User(format!("user:{}", String::from_utf8_lossy(u)))))
     }
 
     /// Records the outcome of an Access-Request.
     pub fn record_auth(&self, req: &Request, result: &str) {
         let Some(key) = Self::key(req) else { return };
         let t = now();
-        self.update(req, key, t, |e| {
-            e.last_result = Some(result.to_string());
+        self.update(req, &key, t, |e| {
+            if e.last_result.as_deref() != Some(result) {
+                e.last_result = Some(result.to_string());
+            }
             e.last_auth = Some(t);
         });
     }
@@ -168,7 +206,7 @@ impl SessionStore {
         let Some(key) = Self::key(req) else { return };
         let t = now();
         let sid = text(req, "Acct-Session-Id").unwrap_or_default();
-        self.update(req, key, t, |e| match status {
+        self.update(req, &key, t, |e| match status {
             2 => e.session = None,
             _ => {
                 let started = match &e.session {
@@ -189,31 +227,40 @@ impl SessionStore {
         });
     }
 
-    fn update(&self, req: &Request, key: String, t: u64, f: impl FnOnce(&mut Endpoint)) {
+    fn update(&self, req: &Request, key: &Key, t: u64, f: impl FnOnce(&mut Endpoint)) {
         let mut m = lock(&self.endpoints);
-        let e = m.entry(key.clone()).or_insert_with(|| Endpoint {
-            key,
-            client: String::new(),
-            nas_src: req.src.ip(),
-            nas_ip: None,
-            nas_port_id: None,
-            calling_station_id: None,
-            user: None,
-            first_seen: t,
-            last_seen: t,
-            last_result: None,
-            last_auth: None,
-            session: None,
-        });
-        e.client = req.client.name.clone();
+        let key = key.as_str();
+        if !m.contains_key(key) {
+            m.insert(
+                key.to_string(),
+                Endpoint {
+                    key: key.to_string(),
+                    client: String::new(),
+                    nas_src: req.src.ip(),
+                    nas_ip: None,
+                    nas_port_id: None,
+                    calling_station_id: None,
+                    user: None,
+                    first_seen: t,
+                    last_seen: t,
+                    last_result: None,
+                    last_auth: None,
+                    session: None,
+                },
+            );
+        }
+        let Some(e) = m.get_mut(key) else { return };
+        if e.client != req.client.name {
+            e.client = req.client.name.clone();
+        }
         e.nas_src = req.src.ip();
         e.nas_ip = req.get("NAS-IP-Address").and_then(|v| match v {
             Value::Ipv4(a) => Some(IpAddr::V4(*a)),
             _ => None,
         });
-        e.nas_port_id = text(req, "NAS-Port-Id").or(e.nas_port_id.take());
-        e.calling_station_id = text(req, "Calling-Station-Id").or(e.calling_station_id.take());
-        e.user = text(req, "User-Name").or(e.user.take());
+        set_text(&mut e.nas_port_id, bytes(req, "NAS-Port-Id"));
+        set_text(&mut e.calling_station_id, bytes(req, "Calling-Station-Id"));
+        set_text(&mut e.user, bytes(req, "User-Name"));
         e.last_seen = t;
         f(e);
         if m.len() > MAX_ENDPOINTS

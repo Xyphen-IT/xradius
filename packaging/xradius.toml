@@ -8,6 +8,8 @@
 freeradius_dictionary = "auto"
 deadline_ms = 3000
 # state_dir = "/var/lib/xradius"     # cache snapshots, last-known client lists
+# recv_buffer = 4194304              # per listener; Linux caps it at net.core.rmem_max
+# dedup_secs = 30                    # replies kept for retransmits; memory grows with rate x this
 
 [[listener]]
 name = "auth"

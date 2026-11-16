@@ -88,6 +88,11 @@ pub struct ServerConfig {
     /// Persistent state: cache snapshots, last-known client lists.
     #[serde(default = "default_state_dir")]
     pub state_dir: PathBuf,
+    /// Receive buffer per listener socket, in bytes. A burst larger than the buffer is
+    /// dropped by the kernel before xradius sees it; Linux caps the value at
+    /// `net.core.rmem_max`.
+    #[serde(default = "default_recv_buffer")]
+    pub recv_buffer: usize,
     /// Maximum requests queued per worker.
     #[serde(default = "default_queue")]
     pub worker_queue: usize,
@@ -103,6 +108,7 @@ impl Default for ServerConfig {
             dedup_secs: default_dedup_secs(),
             worker_queue: default_queue(),
             state_dir: default_state_dir(),
+            recv_buffer: default_recv_buffer(),
         }
     }
 }
@@ -112,6 +118,9 @@ fn default_workers() -> usize {
         .map(|n| n.get())
         .unwrap_or(2)
         .min(8)
+}
+fn default_recv_buffer() -> usize {
+    4 << 20
 }
 fn default_state_dir() -> PathBuf {
     "/var/lib/xradius".into()

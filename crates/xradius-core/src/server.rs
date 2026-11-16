@@ -161,9 +161,8 @@ pub async fn start(
     let mut addrs = Vec::new();
     let mut listeners = Vec::new();
     for l in &cfg.listeners {
-        let socket = UdpSocket::bind(l.bind)
-            .await
-            .map_err(|source| StartError::Bind {
+        let socket =
+            bind_udp(l.bind, cfg.server.recv_buffer).map_err(|source| StartError::Bind {
                 name: l.name.clone(),
                 addr: l.bind,
                 source,
@@ -200,6 +199,26 @@ pub async fn start(
         reloading: tokio::sync::Mutex::new(()),
         clients,
     })
+}
+
+/// Binds a listener socket with a large receive buffer, so bursts and short stalls
+/// (a descheduled listener under full load) do not overflow it.
+fn bind_udp(addr: SocketAddr, recv_buffer: usize) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if let Err(e) = socket.set_recv_buffer_size(recv_buffer) {
+        tracing::warn!(%addr, error = %e, "cannot set the receive buffer size");
+    }
+    // Linux reports double the usable size and silently caps at net.core.rmem_max.
+    if let Ok(got) = socket.recv_buffer_size()
+        && got < recv_buffer
+    {
+        tracing::warn!(%addr, requested = recv_buffer, granted = got,
+            "receive buffer capped by the kernel; raise net.core.rmem_max to avoid drops under bursts");
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    UdpSocket::from_std(socket.into())
 }
 
 #[derive(Debug)]
