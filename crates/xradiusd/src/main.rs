@@ -1,5 +1,6 @@
 mod clients;
 mod netbox_clients;
+mod tools;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,9 +42,53 @@ enum Command {
     Check,
     /// Run Lua policy tests (`*_test.lua` in lua.path, or the given files).
     Test { files: Vec<PathBuf> },
+    /// Send one Access-Request through a policy without a switch, and show the result.
+    TestAuth {
+        /// MAC authentication bypass for this MAC.
+        #[arg(long, conflicts_with = "user")]
+        mac: Option<String>,
+        /// PAP with this user name (and --password).
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+        /// Pretend to be this configured client (switch).
+        #[arg(long)]
+        client: Option<String>,
+        /// NAS profile to render for (fs, huawei, juniper, ...).
+        #[arg(long)]
+        nas_type: Option<String>,
+        /// Policy to use; default: the client's, else the first auth listener's.
+        #[arg(long)]
+        policy: Option<String>,
+    },
+    /// Print switch configuration for MAB against this server.
+    Snippet {
+        /// fs, huawei or juniper.
+        #[arg(long)]
+        nas: String,
+        /// Address the switches use to reach this server.
+        #[arg(long, default_value = "<radius-server-ip>")]
+        server: String,
+        #[arg(long, default_value = "<interface>")]
+        interface: String,
+    },
+    /// Write a starter configuration for NetBox MAB (asks for URL and token).
+    Init {
+        /// Directory for xradius.toml and secrets/.
+        #[arg(long, default_value = "/etc/xradius")]
+        dir: PathBuf,
+        #[arg(long)]
+        netbox_url: Option<String>,
+        /// NetBox tag of the switches that may use this server.
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
     report: DictionaryReport,
     cfg: Config,
     dict: Arc<Dictionary>,
@@ -114,6 +159,44 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::TestAuth {
+            mac,
+            user,
+            password,
+            client,
+            nas_type,
+            policy,
+        } => {
+            let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,xradius::lua=debug"));
+            tracing_subscriber::fmt().with_env_filter(filter).init();
+            let l = load(&cli.config)?;
+            tools::test_auth(
+                &l,
+                tools::TestAuth {
+                    mac,
+                    user,
+                    password,
+                    client,
+                    nas_type,
+                    policy,
+                },
+            )
+        }
+        Command::Snippet {
+            nas,
+            server,
+            interface,
+        } => {
+            print!("{}", tools::snippet(&nas, &server, &interface)?);
+            Ok(())
+        }
+        Command::Init {
+            dir,
+            netbox_url,
+            tag,
+            force,
+        } => tools::init(&dir, netbox_url, tag, force),
         Command::Test { files } => {
             init_logging(false);
             let l = load(&cli.config)?;
