@@ -49,6 +49,7 @@ return function(h) return setmetatable({ _h = h }, Cache) end
 
 #[derive(Debug, Clone, PartialEq)]
 struct Options {
+    persist: bool,
     max_entries: u64,
     ttl: Duration,
     negative_ttl: Duration,
@@ -60,8 +61,21 @@ struct Options {
 struct Entry {
     /// `None`: negative entry (the loader found nothing).
     value: Option<Json>,
-    stored: Instant,
+    fresh_until: Instant,
+    stale_until: Instant,
+    /// Unix time when loaded, for persistence.
+    wall: u64,
 }
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `[lua] state_dir`, handed to the VM as app data.
+#[derive(Debug, Clone)]
+pub(crate) struct StateDir(pub Option<std::path::PathBuf>);
 
 #[derive(Debug, Clone)]
 enum Landed {
@@ -81,6 +95,42 @@ struct Shared {
     opts: Options,
     store: moka::sync::Cache<String, Arc<Entry>>,
     flights: Mutex<HashMap<String, Flight>>,
+    file: Option<std::path::PathBuf>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Snapshot {
+    v: u32,
+    entries: Vec<SnapEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SnapEntry {
+    k: String,
+    v: Json,
+    t: u64,
+}
+
+/// Writes every persistent cache to disk. Called periodically and at shutdown.
+pub fn flush_caches() {
+    let caches: Vec<Arc<Shared>> = lock(registry()).values().cloned().collect();
+    for c in caches {
+        c.snapshot();
+    }
+}
+
+fn start_flusher() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("xradius-cache-flush".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    flush_caches();
+                }
+            });
+    });
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<Shared>>> {
@@ -93,42 +143,109 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn new(opts: Options) -> Self {
+    fn new(opts: Options, file: Option<std::path::PathBuf>) -> Self {
         let keep = opts.ttl.max(opts.negative_ttl).max(opts.stale_ttl);
-        Self {
+        let s = Self {
             store: moka::sync::Cache::builder()
                 .max_capacity(opts.max_entries)
                 .time_to_live(keep.max(Duration::from_secs(1)))
                 .build(),
             opts,
             flights: Mutex::new(HashMap::new()),
-        }
+            file,
+        };
+        s.restore();
+        s
     }
 
     fn fresh(&self, e: &Entry, now: Instant) -> bool {
-        let ttl = if e.value.is_some() {
-            self.opts.ttl
-        } else {
-            self.opts.negative_ttl
-        };
-        now.duration_since(e.stored) < ttl
+        now < e.fresh_until
     }
 
     fn stale(&self, key: &str, now: Instant) -> Option<Json> {
         let e = self.store.get(key)?;
         let v = e.value.clone()?;
-        (now.duration_since(e.stored) < self.opts.stale_ttl).then_some(v)
+        (now < e.stale_until).then_some(v)
+    }
+
+    fn insert(&self, key: &str, value: Option<Json>) {
+        let now = Instant::now();
+        let ttl = if value.is_some() {
+            self.opts.ttl
+        } else {
+            self.opts.negative_ttl
+        };
+        self.store.insert(
+            key.to_string(),
+            Arc::new(Entry {
+                value,
+                fresh_until: now + ttl,
+                stale_until: now + self.opts.stale_ttl.max(ttl),
+                wall: unix_now(),
+            }),
+        );
+    }
+
+    /// Loads a snapshot; every entry comes back as stale (usable only when the
+    /// loader fails), so a restart during an outage keeps last-known-good answers.
+    fn restore(&self) {
+        let Some(file) = &self.file else { return };
+        let Ok(text) = std::fs::read(file) else {
+            return;
+        };
+        let Ok(snap) = serde_json::from_slice::<Snapshot>(&text) else {
+            tracing::warn!(file = %file.display(), "ignoring unreadable cache snapshot");
+            return;
+        };
+        let (now, wall) = (Instant::now(), unix_now());
+        let mut n = 0;
+        for e in snap.entries {
+            let age = Duration::from_secs(wall.saturating_sub(e.t));
+            let Some(left) = self.opts.stale_ttl.checked_sub(age) else {
+                continue;
+            };
+            self.store.insert(
+                e.k,
+                Arc::new(Entry {
+                    value: Some(e.v),
+                    fresh_until: now,
+                    stale_until: now + left,
+                    wall: e.t,
+                }),
+            );
+            n += 1;
+        }
+        tracing::info!(file = %file.display(), entries = n, "restored cache snapshot as stale");
+    }
+
+    fn snapshot(&self) {
+        let Some(file) = &self.file else { return };
+        let now = Instant::now();
+        let entries: Vec<SnapEntry> = self
+            .store
+            .iter()
+            .filter_map(|(k, e)| {
+                let v = e.value.clone()?;
+                (now < e.stale_until).then(|| SnapEntry {
+                    k: (*k).clone(),
+                    v,
+                    t: e.wall,
+                })
+            })
+            .collect();
+        let tmp = file.with_extension("json.tmp");
+        let result = serde_json::to_vec(&Snapshot { v: 1, entries })
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
+            .and_then(|()| std::fs::rename(&tmp, file));
+        if let Err(e) = result {
+            tracing::warn!(file = %file.display(), error = %e, "cannot write cache snapshot");
+        }
     }
 
     fn land(&self, key: &str, landed: Landed) {
         if let Landed::Value(v) = &landed {
-            self.store.insert(
-                key.to_string(),
-                Arc::new(Entry {
-                    value: v.clone(),
-                    stored: Instant::now(),
-                }),
-            );
+            self.insert(key, v.clone());
         }
         if let Some(f) = lock(&self.flights).remove(key) {
             let _ = f.tx.send(Some(landed));
@@ -264,7 +381,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 let (k, _) = pair?;
                 if !matches!(
                     k.as_str(),
-                    "name" | "max_entries" | "ttl" | "negative_ttl" | "stale_ttl" | "load_timeout"
+                    "name"
+                        | "max_entries"
+                        | "ttl"
+                        | "negative_ttl"
+                        | "stale_ttl"
+                        | "load_timeout"
+                        | "persist"
                 ) {
                     return Err(mlua::Error::runtime(format!("cache.new: unknown option {k}")));
                 }
@@ -273,6 +396,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .get::<Option<String>>("name")?
                 .ok_or_else(|| mlua::Error::runtime("cache.new: name is required"))?;
             let o = Options {
+                persist: opts.get::<Option<bool>>("persist")?.unwrap_or(false),
                 max_entries: opts.get::<Option<u64>>("max_entries")?.unwrap_or(10_000),
                 ttl: secs(&opts, "ttl", 300.0)?,
                 negative_ttl: secs(&opts, "negative_ttl", 60.0)?,
@@ -287,7 +411,20 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         if existing.is_some() {
                             tracing::info!(target: "xradius::lua", cache = %name, "cache options changed; starting empty");
                         }
-                        let s = Arc::new(Shared::new(o));
+                        let file = if o.persist {
+                            if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+                                return Err(mlua::Error::runtime("cache.new: a persistent cache name may only contain letters, digits, - and _"));
+                            }
+                            let dir = lua
+                                .app_data_ref::<StateDir>()
+                                .and_then(|d| d.0.clone())
+                                .ok_or_else(|| mlua::Error::runtime("cache.new: persist needs lua.state_dir"))?;
+                            start_flusher();
+                            Some(dir.join(format!("cache-{name}.json")))
+                        } else {
+                            None
+                        };
+                        let s = Arc::new(Shared::new(o, file));
                         reg.insert(name, s.clone());
                         s
                     }

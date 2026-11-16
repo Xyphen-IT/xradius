@@ -9,5 +9,6 @@ mod stdlib;
 mod test_runner;
 mod util;
 
+pub use cache::flush_caches;
 pub use engine::{LuaPolicyFactory, LuaSettings, PRESET};
 pub use test_runner::TestResult;

@@ -6,7 +6,30 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use mlua::{Function, Lua, Table, Value as LuaValue, Variadic};
 use xradius_proto::attr::parse_mac;
 
-const RADIUS_LUA: &str = include_str!("../lua/radius.lua");
+/// Modules shipped in the binary. A file of the same name in `lua.path` takes
+/// precedence, except for `radius`.
+const BUILTINS: &[(&str, &str)] = &[
+    ("radius", include_str!("../lua/radius.lua")),
+    ("nas", include_str!("../lua/nas.lua")),
+    ("netbox", include_str!("../lua/netbox.lua")),
+    (
+        "presets.netbox_mab",
+        include_str!("../lua/presets/netbox_mab.lua"),
+    ),
+];
+
+fn builtin(name: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, src)| *src)
+}
+
+/// Lua module implementing `preset`, if one is built in or on the path.
+pub(crate) fn preset_module(dirs: &[PathBuf], preset: &str) -> Option<String> {
+    let module = format!("presets.{}", preset.replace('-', "_"));
+    (builtin(&module).is_some() || find_module(dirs, &module).is_ok()).then_some(module)
+}
 const LOADED_KEY: &str = "xradius.loaded";
 
 pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua::Result<()> {
@@ -46,15 +69,26 @@ fn require(lua: &Lua, dirs: &[PathBuf], name: &str) -> mlua::Result<LuaValue> {
     if !cached.is_nil() {
         return Ok(cached);
     }
-    let value: LuaValue = if name == "radius" {
-        lua.load(RADIUS_LUA).set_name("=radius").call(())?
+    let file = if name == "radius" {
+        None
     } else {
-        let file = find_module(dirs, name)?;
-        let src = std::fs::read(&file)
-            .map_err(|e| mlua::Error::runtime(format!("cannot read {}: {e}", file.display())))?;
-        lua.load(src)
-            .set_name(format!("@{}", file.display()))
-            .call(())?
+        match find_module(dirs, name) {
+            Ok(f) => Some(f),
+            Err(e) if builtin(name).is_none() => return Err(e),
+            Err(_) => None,
+        }
+    };
+    let value: LuaValue = match (file, builtin(name)) {
+        (Some(file), _) => {
+            let src = std::fs::read(&file).map_err(|e| {
+                mlua::Error::runtime(format!("cannot read {}: {e}", file.display()))
+            })?;
+            lua.load(src)
+                .set_name(format!("@{}", file.display()))
+                .call(())?
+        }
+        (None, Some(src)) => lua.load(src).set_name(format!("={name}")).call(())?,
+        (None, None) => return Err(mlua::Error::runtime(format!("module {name:?} not found"))),
     };
     let value = if value.is_nil() {
         LuaValue::Boolean(true)
@@ -242,4 +276,38 @@ pub(crate) fn toml_to_lua(lua: &Lua, v: &toml::Value) -> mlua::Result<LuaValue> 
             LuaValue::Table(t)
         }
     })
+}
+
+/// Replaces every `<key>_file = "path"` by `<key> = <file contents>` (trailing
+/// whitespace trimmed), so secrets stay out of the configuration file.
+pub(crate) fn resolve_files(table: &toml::Table, base: &Path) -> Result<toml::Table, String> {
+    let mut out = toml::Table::new();
+    for (k, v) in table {
+        match (k.strip_suffix("_file"), v) {
+            (Some(key), toml::Value::String(path)) if !key.is_empty() => {
+                if table.contains_key(key) {
+                    return Err(format!("both {key} and {k} are set"));
+                }
+                let p = Path::new(path);
+                let p = if p.is_relative() {
+                    base.join(p)
+                } else {
+                    p.to_path_buf()
+                };
+                let text = std::fs::read_to_string(&p)
+                    .map_err(|e| format!("{k}: cannot read {}: {e}", p.display()))?;
+                out.insert(
+                    key.to_string(),
+                    toml::Value::String(text.trim_end().to_string()),
+                );
+            }
+            (_, toml::Value::Table(t)) => {
+                out.insert(k.clone(), toml::Value::Table(resolve_files(t, base)?));
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok(out)
 }

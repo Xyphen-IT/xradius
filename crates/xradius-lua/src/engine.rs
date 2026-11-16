@@ -49,6 +49,13 @@ pub struct LuaSettings {
     /// Read-only settings exposed to Lua as `config`.
     #[serde(default)]
     pub config: toml::Table,
+    /// Where persistent caches are stored.
+    #[serde(default = "default_state_dir")]
+    pub state_dir: Option<PathBuf>,
+}
+
+fn default_state_dir() -> Option<PathBuf> {
+    Some("/var/lib/xradius".into())
 }
 
 fn default_path() -> Vec<PathBuf> {
@@ -68,9 +75,21 @@ struct PolicyConfig {
 }
 
 #[derive(Debug)]
+enum Source {
+    Script(PathBuf),
+    /// A shipped (or path-provided) `presets.*` module: a function of the policy's
+    /// TOML table returning a policy, optionally adjusted by an `extend` script.
+    Preset {
+        module: String,
+        config: toml::Table,
+        extend: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug)]
 struct FactoryInner {
     settings: LuaSettings,
-    policies: Vec<(String, PathBuf)>,
+    policies: Vec<(String, Source)>,
     deadline: Duration,
 }
 
@@ -92,24 +111,53 @@ impl LuaPolicyFactory {
                 *p = cfg.base_dir.join(&*p);
             }
         }
+        settings.config = stdlib::resolve_files(&settings.config, &cfg.base_dir)
+            .map_err(|e| format!("[lua.config]: {e}"))?;
+        if let Some(d) = &mut settings.state_dir
+            && d.is_relative()
+        {
+            *d = cfg.base_dir.join(&*d);
+        }
         let mut dirs = settings.path.clone();
         dirs.push(cfg.base_dir.clone());
         let mut policies = Vec::new();
         for (name, table) in &cfg.policies {
-            if table.get("preset").and_then(|v| v.as_str()) != Some(PRESET) {
+            let Some(preset) = table.get("preset").and_then(|v| v.as_str()) else {
                 continue;
+            };
+            if preset == PRESET {
+                let pc: PolicyConfig = table
+                    .clone()
+                    .try_into()
+                    .map_err(|e| format!("policy {name}: {e}"))?;
+                let file = stdlib::find_script(&dirs, &pc.script).ok_or_else(|| {
+                    format!(
+                        "policy {name}: script {} not found in lua.path or next to the configuration",
+                        pc.script.display()
+                    )
+                })?;
+                policies.push((name.clone(), Source::Script(file)));
+            } else if let Some(module) = stdlib::preset_module(&settings.path, preset) {
+                let mut config = stdlib::resolve_files(table, &cfg.base_dir)
+                    .map_err(|e| format!("policy {name}: {e}"))?;
+                config.remove("preset");
+                let extend = match config.remove("extend") {
+                    Some(toml::Value::String(s)) => Some(
+                        stdlib::find_script(&dirs, std::path::Path::new(&s))
+                            .ok_or_else(|| format!("policy {name}: extend script {s} not found"))?,
+                    ),
+                    Some(_) => return Err(format!("policy {name}: extend must be a path")),
+                    None => None,
+                };
+                policies.push((
+                    name.clone(),
+                    Source::Preset {
+                        module,
+                        config,
+                        extend,
+                    },
+                ));
             }
-            let pc: PolicyConfig = table
-                .clone()
-                .try_into()
-                .map_err(|e| format!("policy {name}: {e}"))?;
-            let file = stdlib::find_script(&dirs, &pc.script).ok_or_else(|| {
-                format!(
-                    "policy {name}: script {} not found in lua.path or next to the configuration",
-                    pc.script.display()
-                )
-            })?;
-            policies.push((name.clone(), file));
         }
         Ok(Self {
             inner: Arc::new(FactoryInner {
@@ -218,6 +266,50 @@ impl Rcode {
     }
 }
 
+fn load_file(lua: &Lua, file: &std::path::Path) -> mlua::Result<LuaValue> {
+    let src = std::fs::read(file)
+        .map_err(|e| mlua::Error::runtime(format!("cannot read {}: {e}", file.display())))?;
+    lua.load(src)
+        .set_name(format!("@{}", file.display()))
+        .call(())
+}
+
+fn load_policy(
+    lua: &Lua,
+    require: &Function,
+    name: &str,
+    source: &Source,
+) -> mlua::Result<LuaValue> {
+    match source {
+        Source::Script(file) => load_file(lua, file),
+        Source::Preset {
+            module,
+            config,
+            extend,
+        } => {
+            let build: Function = require.call(module.as_str())?;
+            let cfg = stdlib::toml_to_lua(lua, &toml::Value::Table(config.clone()))?;
+            let policy: LuaValue = build.call((cfg.clone(), name))?;
+            match extend {
+                Some(file) => {
+                    let ext: Function = match load_file(lua, file)? {
+                        LuaValue::Function(f) => f,
+                        _ => {
+                            return Err(mlua::Error::runtime(format!(
+                                "{} must return function(policy, config)",
+                                file.display()
+                            )));
+                        }
+                    };
+                    let changed: LuaValue = ext.call((policy.clone(), cfg))?;
+                    Ok(if changed.is_nil() { policy } else { changed })
+                }
+                None => Ok(policy),
+            }
+        }
+    }
+}
+
 fn functions(t: &Table, key: &str) -> mlua::Result<Vec<Function>> {
     match t.get::<Option<Table>>(key)? {
         Some(list) => list.sequence_values::<Function>().collect(),
@@ -233,6 +325,7 @@ impl Vm {
         )?;
         lua.set_memory_limit(inner.settings.memory_limit_mb.saturating_mul(1024 * 1024))?;
         lua.set_app_data(Phase::Loading);
+        lua.set_app_data(crate::cache::StateDir(inner.settings.state_dir.clone()));
         stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
 
         let require: Function = lua.globals().get("require")?;
@@ -245,17 +338,9 @@ impl Vm {
             .saturating_sub(DEADLINE_MARGIN)
             .max(Duration::from_millis(50));
         let mut policies = HashMap::new();
-        for (name, file) in &inner.policies {
-            let src = std::fs::read(file).map_err(|e| {
-                mlua::Error::runtime(format!(
-                    "policy {name}: cannot read {}: {e}",
-                    file.display()
-                ))
-            })?;
-            let returned: LuaValue = lua
-                .load(src)
-                .set_name(format!("@{}", file.display()))
-                .call(())?;
+        for (name, source) in &inner.policies {
+            let returned = load_policy(&lua, &require, name, source)
+                .map_err(|e| mlua::Error::runtime(format!("policy {name}: {e}")))?;
             let t: Table = make_policy
                 .call(returned)
                 .map_err(|e| mlua::Error::runtime(format!("policy {name}: {e}")))?;

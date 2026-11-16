@@ -135,24 +135,33 @@ function M.std.normalize_mac(req)
   return "noop"
 end
 
---- Recognises MAC authentication bypass and sets control.auth_type = "mab".
--- User-Name must be a MAC, match Calling-Station-Id when present, and any password
--- must be that MAC too (switches send the MAC as password).
-function M.std.detect_mab(req)
-  local user = mac.parse(req.request["User-Name"] or "")
-  if not user then return "noop" end
-  local station = req.request["Calling-Station-Id"]
-  if station and mac.parse(station) ~= user then return "noop" end
-  local pw = req.request["User-Password"]
-  if pw and mac.parse(pw) ~= user then return "noop" end
-  if req.request["CHAP-Password"] and not req:check_password(mac.format(user, "bare")) then
-    return "noop"
+--- Returns a step recognising MAC authentication bypass; it sets vars.mac, vars.mab
+-- and control.auth_type = "mab". User-Name must be a MAC and match Calling-Station-Id
+-- when present. opts.password: "mac" (default; a password, if sent, must be that MAC
+-- in any notation) or "ignore".
+function M.std.mab_detector(opts)
+  local check_password = (opts and opts.password or "mac") == "mac"
+  return function(req)
+    local user = mac.parse(req.request["User-Name"] or "")
+    if not user then return "noop" end
+    local station = req.request["Calling-Station-Id"]
+    if station and mac.parse(station) ~= user then return "noop" end
+    if check_password then
+      local pw = req.request["User-Password"]
+      if pw and mac.parse(pw) ~= user then return "noop" end
+      if req.request["CHAP-Password"] and not (req:check_password(mac.format(user, "bare"))
+          or req:check_password(mac.format(user, "dash")) or req:check_password(user)) then
+        return "noop"
+      end
+    end
+    req.vars.mac = user
+    req.vars.mab = true
+    if req.control.auth_type == nil then req.control.auth_type = "mab" end
+    return "updated"
   end
-  req.vars.mac = user
-  req.vars.mab = true
-  if req.control.auth_type == nil then req.control.auth_type = "mab" end
-  return "updated"
 end
+
+M.std.detect_mab = M.std.mab_detector()
 
 --- Adds a Reply-Message to rejects when vars.reject_message is set.
 function M.std.reject_message(req)

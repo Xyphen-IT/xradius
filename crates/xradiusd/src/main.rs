@@ -66,7 +66,9 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
     for (name, table) in &cfg.policies {
         if !factory.handles(name) {
             let preset = table.get("preset").and_then(|v| v.as_str()).unwrap_or("");
-            bail!("policy {name}: unknown preset {preset:?} (available: static, lua)");
+            bail!(
+                "policy {name}: unknown preset {preset:?} (available: static, lua, netbox-mab, or presets/<name>.lua in lua.path)"
+            );
         }
     }
     // Compile and initialise every policy once, so errors surface before serving.
@@ -128,6 +130,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 tracing::info!("shutting down");
                 handle.shutdown().await;
+                xradius_lua::flush_caches();
                 anyhow::Ok(())
             })
         }
