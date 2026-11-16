@@ -28,9 +28,7 @@ end
 -- Sets an attribute; one the dictionary lacks is skipped with a warning, so a
 -- missing vendor dictionary never fails a login.
 local function put(req, name, value, add)
-  local ok, err = pcall(function()
-    if add then req.reply:add(name, value) else req.reply[name] = value end
-  end)
+  local ok, err = req.reply:try_set(name, value, add)
   if not ok then
     warn_once(name, "cannot send " .. name .. ": " .. tostring(err)
       .. " (is the vendor dictionary loaded? see server.freeradius_dictionary)")
@@ -38,26 +36,14 @@ local function put(req, name, value, add)
 end
 M.put = put
 
-local function vlan(req, r)
-  if r.vlan == nil then return end
-  put(req, "Tunnel-Type", "VLAN")
-  put(req, "Tunnel-Medium-Type", "IEEE-802")
-  put(req, "Tunnel-Private-Group-Id", tostring(r.vlan))
-end
-
+-- RFC part shared by all profiles, done natively: VLAN (RFC 3580: all three Tunnel-*
+-- attributes, which Huawei requires), Framed-IP-Address or Framed-Pool, Delegated-
+-- and Framed-IPv6-Prefix, Session-Timeout (+ Termination-Action when reauth),
+-- Idle-Timeout and Class.
 local function common(req, r)
-  vlan(req, r)
-  if r.ip then put(req, "Framed-IP-Address", r.ip)
-  elseif r.pool then put(req, "Framed-Pool", r.pool) end
-  if r.ipv6_prefix then put(req, "Delegated-IPv6-Prefix", r.ipv6_prefix) end
-  if r.framed_ipv6_prefix then put(req, "Framed-IPv6-Prefix", r.framed_ipv6_prefix) end
-  if r.session_timeout then
-    put(req, "Session-Timeout", r.session_timeout)
-    if r.reauth then put(req, "Termination-Action", "RADIUS-Request") end
-  end
-  if r.idle_timeout then put(req, "Idle-Timeout", r.idle_timeout) end
-  if r.class then put(req, "Class", r.class) end
+  _xradius.render_common(req, r)
 end
+M.common = common
 
 local function unrendered(req, r, fields, profile)
   for _, f in ipairs(fields) do
@@ -130,7 +116,7 @@ end
 function M.render(req, result)
   result = result or req.vars.result
   if not result then return "noop" end
-  M.profile(req.client.nas_type).render(req, result)
+  M.profile(req.nas_type).render(req, result)
   return "updated"
 end
 

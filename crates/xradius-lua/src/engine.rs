@@ -218,6 +218,8 @@ struct Vm {
     lua: Lua,
     policies: HashMap<String, Rc<PolicyDef>>,
     builtin_auth: Table,
+    /// Identity of `radius.auth.accept`, which is short-circuited.
+    accept_ptr: *const std::ffi::c_void,
 }
 
 impl Drop for Vm {
@@ -399,10 +401,12 @@ impl Vm {
         .exec()?;
         lua.set_app_data(Phase::Serving);
 
+        let accept_ptr = builtin_auth.get::<Function>("accept")?.to_pointer();
         Ok(Self {
             lua,
             policies,
             builtin_auth,
+            accept_ptr,
         })
     }
 
@@ -638,6 +642,10 @@ impl Run<'_> {
                 }
             },
         };
+        // The built-in `accept` always says ok; no coroutine needed.
+        if f.to_pointer() == self.vm.accept_ptr {
+            return Rcode::Ok;
+        }
         self.vm
             .step(&self.p.name, "authenticate", &f, self.ud, self.deadline)
             .await

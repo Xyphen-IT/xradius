@@ -67,6 +67,16 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
     )?;
 
     crate::util::install(lua)?;
+    // Native helpers for the shipped modules (radius.std.*).
+    let native = lua.create_table()?;
+    native.raw_set(
+        "mab_detector",
+        lua.create_function(|lua, check_password: bool| {
+            crate::request::mab_detector(lua, check_password)
+        })?,
+    )?;
+    native.raw_set("render_common", crate::request::render_common(lua)?)?;
+    g.raw_set("_xradius", native)?;
     crate::http::install(lua)?;
     crate::cache::install(lua)?;
     crate::metrics::install(lua)?;

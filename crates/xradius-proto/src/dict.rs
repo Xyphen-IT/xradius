@@ -103,6 +103,8 @@ struct ValueMap {
 pub struct Dictionary {
     attrs: Vec<AttrDef>,
     by_name: HashMap<String, usize>,
+    /// Exact-case names, so the common lookup needs no lowercase copy.
+    by_exact: HashMap<String, usize>,
     by_id: HashMap<AttrId, usize>,
     values: HashMap<AttrId, ValueMap>,
     vendors: Vec<VendorDef>,
@@ -479,14 +481,22 @@ impl Dictionary {
 
     fn add_attr(&mut self, def: AttrDef) {
         let idx = self.attrs.len();
-        self.by_name.insert(def.name.to_ascii_lowercase(), idx);
+        if let Some(prev) = self.by_name.insert(def.name.to_ascii_lowercase(), idx) {
+            // Overridden under another capitalisation: drop the stale exact entry.
+            let prev_name = &self.attrs[prev].name;
+            if *prev_name != def.name {
+                self.by_exact.remove(prev_name);
+            }
+        }
+        self.by_exact.insert(def.name.clone(), idx);
         self.by_id.insert(def.id, idx);
         self.attrs.push(def);
     }
 
     pub fn attr(&self, name: &str) -> Option<&AttrDef> {
-        self.by_name
-            .get(&name.to_ascii_lowercase())
+        self.by_exact
+            .get(name)
+            .or_else(|| self.by_name.get(&name.to_ascii_lowercase()))
             .map(|&i| &self.attrs[i])
     }
 
@@ -617,6 +627,18 @@ END-VENDOR	Narrow
         let mut d = Dictionary::new();
         let e = d.load_with("a", &mut |_| Ok("$INCLUDE a\n".to_string()));
         assert!(matches!(e, Err(DictError::Include(_))));
+    }
+
+    #[test]
+    fn redefinition_with_other_case_wins() {
+        let mut d = Dictionary::new();
+        d.load_with("a", &mut |_| {
+            Ok("ATTRIBUTE Foo-Bar 200 string\nATTRIBUTE FOO-BAR 201 integer\n".into())
+        })
+        .unwrap();
+        for n in ["Foo-Bar", "FOO-BAR", "foo-bar"] {
+            assert_eq!(d.attr(n).unwrap().id, AttrId::std(201), "{n}");
+        }
     }
 
     #[test]

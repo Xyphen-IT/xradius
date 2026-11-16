@@ -442,3 +442,40 @@ fn lua_test_files_pass() {
         }
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_mab_detector_matches_the_lua_one() {
+    let (h, dict) = start(&config("mabcheck", 1, "")).await;
+    let c = TestClient::new(dict.clone()).await;
+    let chap = |pw: &str| {
+        let challenge = [5u8; 16];
+        let mut input = vec![9u8];
+        input.extend_from_slice(pw.as_bytes());
+        input.extend_from_slice(&challenge);
+        let mut v = vec![9u8];
+        v.extend_from_slice(&xradius_proto::crypto::md5(&[&input]));
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        (format!("0x{}", hex(&v)), format!("0x{}", hex(&challenge)))
+    };
+    let (good_chap, ch) = chap("aabbccddeeff");
+    let (bad_chap, _) = chap("wrong");
+    let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
+        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "AA-BB-CC-DD-EE-FF"),
+              ("Calling-Station-Id", "aa:bb:cc:dd:ee:ff")], true),
+        (vec![("User-Name", "aabb.ccdd.eeff")], true),
+        (vec![("User-Name", "aabbccddeeff"), ("Calling-Station-Id", "00-00-00-00-00-01")], false),
+        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "secret")], false),
+        (vec![("User-Name", "aabbccddeeff"), ("CHAP-Password", &good_chap), ("CHAP-Challenge", &ch)], true),
+        (vec![("User-Name", "aabbccddeeff"), ("CHAP-Password", &bad_chap), ("CHAP-Challenge", &ch)], false),
+        (vec![("User-Name", "alice"), ("User-Password", "x")], false),
+        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "secret"), ("NAS-Identifier", "ignore")], true),
+    ];
+    for (i, (attrs, mab)) in cases.iter().enumerate() {
+        let (_, avps) = ask(&c, &h, i as u8, attrs).await.unwrap();
+        let msg = text(&dict, &avps, "Reply-Message").unwrap();
+        let (native, lua) = msg.split_once('|').unwrap();
+        assert_eq!(native, lua, "case {i}: {attrs:?}");
+        assert_eq!(native.starts_with("updated"), *mab, "case {i}: {native}");
+    }
+    h.shutdown().await;
+}

@@ -141,6 +141,8 @@ end
 -- in any notation) or "ignore".
 function M.std.mab_detector(opts)
   local check_password = (opts and opts.password or "mac") == "mac"
+  -- Native implementation of the function below (same rules, much cheaper).
+  if _xradius and not (opts and opts.lua) then return _xradius.mab_detector(check_password) end
   return function(req)
     local user = mac.parse(req.request["User-Name"] or "")
     if not user then return "noop" end
