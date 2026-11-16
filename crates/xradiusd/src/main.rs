@@ -34,6 +34,8 @@ enum Command {
     },
     /// Validate the configuration and exit.
     Check,
+    /// Run Lua policy tests (`*_test.lua` in lua.path, or the given files).
+    Test { files: Vec<PathBuf> },
 }
 
 struct Loaded {
@@ -42,6 +44,7 @@ struct Loaded {
     dict: Arc<Dictionary>,
     clients: Arc<ClientTable>,
     factory: Arc<PolicyRouter>,
+    lua: LuaPolicyFactory,
 }
 
 fn load(path: &Path) -> anyhow::Result<Loaded> {
@@ -59,7 +62,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
         .cloned()
         .collect();
     factory.add(static_names, Arc::new(statics));
-    factory.add(lua.policy_names(), Arc::new(lua));
+    factory.add(lua.policy_names(), Arc::new(lua.clone()));
     for (name, table) in &cfg.policies {
         if !factory.handles(name) {
             let preset = table.get("preset").and_then(|v| v.as_str()).unwrap_or("");
@@ -74,6 +77,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
         dict: Arc::new(dict),
         clients: Arc::new(clients),
         factory: Arc::new(factory),
+        lua,
     })
 }
 
@@ -90,6 +94,11 @@ fn main() -> anyhow::Result<()> {
             );
             print_dictionary(&l.report, true);
             Ok(())
+        }
+        Command::Test { files } => {
+            init_logging(false);
+            let l = load(&cli.config)?;
+            run_tests(&l, files)
         }
         Command::Run { json } => {
             init_logging(json);
@@ -115,6 +124,55 @@ fn main() -> anyhow::Result<()> {
             })
         }
     }
+}
+
+fn run_tests(l: &Loaded, files: Vec<PathBuf>) -> anyhow::Result<()> {
+    let files = if files.is_empty() {
+        l.lua.test_files()
+    } else {
+        files
+    };
+    if files.is_empty() {
+        bail!("no *_test.lua files found in lua.path");
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let local = tokio::task::LocalSet::new();
+    let (passed, failed) = local.block_on(&rt, async {
+        let policy: std::rc::Rc<dyn xradius_core::Policy> =
+            std::rc::Rc::from(l.factory.create(0).map_err(anyhow::Error::msg)?);
+        let (mut passed, mut failed) = (0usize, 0usize);
+        for f in &files {
+            println!("{}", f.display());
+            let results = match l.lua.run_test_file(policy.clone(), l.dict.clone(), f).await {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("  FAIL (load) {e}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            for r in results {
+                match r.error {
+                    None => {
+                        passed += 1;
+                        println!("  ok   {}", r.name);
+                    }
+                    Some(e) => {
+                        failed += 1;
+                        println!("  FAIL {}\n       {}", r.name, e.replace('\n', "\n       "));
+                    }
+                }
+            }
+        }
+        anyhow::Ok((passed, failed))
+    })?;
+    println!("{passed} passed, {failed} failed");
+    if failed > 0 {
+        bail!("{failed} test(s) failed");
+    }
+    Ok(())
 }
 
 /// Reloads policies. Clients, listeners and dictionaries still need a restart.

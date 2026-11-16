@@ -119,6 +119,10 @@ impl LuaPolicyFactory {
         })
     }
 
+    pub(crate) fn settings(&self) -> &LuaSettings {
+        &self.inner.settings
+    }
+
     pub fn policy_names(&self) -> Vec<String> {
         self.inner.policies.iter().map(|(n, _)| n.clone()).collect()
     }

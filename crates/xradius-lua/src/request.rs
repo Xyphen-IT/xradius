@@ -300,7 +300,7 @@ impl UserData for ReqLog {
 }
 
 /// Splits `"Tunnel-Type:1"` into name and tag.
-fn split_tag(key: &str) -> mlua::Result<(&str, Option<u8>)> {
+pub(crate) fn split_tag(key: &str) -> mlua::Result<(&str, Option<u8>)> {
     match key.rsplit_once(':') {
         Some((name, tag)) if !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit()) => {
             let t = tag
@@ -316,7 +316,7 @@ fn tag_matches(a: &Avp, tag: Option<u8>) -> bool {
     tag.is_none() || a.tag == tag
 }
 
-fn lookup<'d>(dict: &'d Dictionary, name: &str) -> mlua::Result<&'d AttrDef> {
+pub(crate) fn lookup<'d>(dict: &'d Dictionary, name: &str) -> mlua::Result<&'d AttrDef> {
     dict.attr(name)
         .ok_or_else(|| mlua::Error::runtime(format!("unknown attribute {name:?}")))
 }
@@ -337,7 +337,7 @@ pub(crate) fn to_lua(lua: &Lua, dict: &Dictionary, a: &Avp) -> mlua::Result<LuaV
     })
 }
 
-fn from_lua(dict: &Dictionary, def: &AttrDef, v: LuaValue) -> mlua::Result<Value> {
+pub(crate) fn from_lua(dict: &Dictionary, def: &AttrDef, v: LuaValue) -> mlua::Result<Value> {
     let text = match v {
         // Strings and octets take Lua strings byte for byte.
         LuaValue::String(s) if matches!(def.typ, DataType::String | DataType::Octets) => {

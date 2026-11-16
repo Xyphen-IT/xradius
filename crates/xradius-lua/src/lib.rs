@@ -3,5 +3,7 @@
 mod engine;
 mod request;
 mod stdlib;
+mod test_runner;
 
 pub use engine::{LuaPolicyFactory, LuaSettings, PRESET};
+pub use test_runner::TestResult;

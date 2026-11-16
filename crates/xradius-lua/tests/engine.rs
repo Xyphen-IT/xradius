@@ -410,3 +410,35 @@ async fn reload_under_load_loses_nothing() {
     Arc::into_inner(h).unwrap().shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lua_test_files_pass() {
+    let cfg = config("users", 1, "");
+    let f = LuaPolicyFactory::from_config(&cfg).unwrap();
+    let files = f.test_files();
+    assert!(!files.is_empty());
+    let dict = Arc::new(Dictionary::embedded().unwrap());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async {
+        let policy: std::rc::Rc<dyn xradius_core::Policy> = std::rc::Rc::from(f.create(0).unwrap());
+        for file in &files {
+            for r in f
+                .run_test_file(policy.clone(), dict.clone(), file)
+                .await
+                .unwrap()
+            {
+                assert!(
+                    r.error.is_none(),
+                    "{}: {}: {:?}",
+                    file.display(),
+                    r.name,
+                    r.error
+                );
+            }
+        }
+    });
+}
