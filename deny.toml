@@ -6,6 +6,8 @@ yanked = "deny"
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Internal path dependencies of this unpublished workspace.
+allow-wildcard-paths = true
 
 [licenses]
 version = 2
