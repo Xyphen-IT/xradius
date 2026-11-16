@@ -1,0 +1,15 @@
+[package]
+name = "xradius-lua"
+description = "Lua policy engine and stdlib for xradius."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+xradius-core.workspace = true
+
+[lints]
+workspace = true

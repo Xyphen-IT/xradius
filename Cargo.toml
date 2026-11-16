@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Xyphen IT B.V."]
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+xradius-proto = { path = "crates/xradius-proto" }
+xradius-core = { path = "crates/xradius-core" }
+xradius-lua = { path = "crates/xradius-lua" }
+
+thiserror = "2"
+hmac = "0.12"
+md-5 = "0.10"
+subtle = "2.6"
+zeroize = "1.8"
+rand = "0.8"
+tokio = { version = "1.47", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+ipnet = "2.10"
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+indexing_slicing = "allow"
+panic = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

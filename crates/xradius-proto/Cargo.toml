@@ -1,0 +1,22 @@
+[package]
+name = "xradius-proto"
+description = "RADIUS protocol codec, dictionary and crypto, without I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+
+[lints]
+workspace = true
