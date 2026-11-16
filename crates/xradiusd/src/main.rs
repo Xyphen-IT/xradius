@@ -5,7 +5,8 @@ use anyhow::bail;
 use clap::{Parser, Subcommand};
 use xradius_core::dictionary::DictionaryReport;
 use xradius_core::static_policy::StaticPolicyFactory;
-use xradius_core::{ClientTable, Config};
+use xradius_core::{ClientTable, Config, PolicyFactory, PolicyRouter};
+use xradius_lua::LuaPolicyFactory;
 use xradius_proto::Dictionary;
 
 #[derive(Debug, Parser)]
@@ -40,20 +41,33 @@ struct Loaded {
     cfg: Config,
     dict: Arc<Dictionary>,
     clients: Arc<ClientTable>,
-    factory: Arc<StaticPolicyFactory>,
+    factory: Arc<PolicyRouter>,
 }
 
 fn load(path: &Path) -> anyhow::Result<Loaded> {
     let cfg = Config::load(path)?;
     let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
     let clients = ClientTable::from_config(&cfg.clients)?;
-    let factory =
+    let statics =
         StaticPolicyFactory::from_config(&dict, &cfg.policies).map_err(anyhow::Error::msg)?;
-    for name in cfg.policies.keys() {
+    let lua = LuaPolicyFactory::from_config(&cfg).map_err(anyhow::Error::msg)?;
+    let mut factory = PolicyRouter::default();
+    let static_names: Vec<String> = cfg
+        .policies
+        .keys()
+        .filter(|n| statics.handles(n))
+        .cloned()
+        .collect();
+    factory.add(static_names, Arc::new(statics));
+    factory.add(lua.policy_names(), Arc::new(lua));
+    for (name, table) in &cfg.policies {
         if !factory.handles(name) {
-            bail!("policy {name}: only preset = \"static\" is available in this build");
+            let preset = table.get("preset").and_then(|v| v.as_str()).unwrap_or("");
+            bail!("policy {name}: unknown preset {preset:?} (available: static, lua)");
         }
     }
+    // Compile and initialise every policy once, so errors surface before serving.
+    factory.create(0).map_err(anyhow::Error::msg)?;
     Ok(Loaded {
         report,
         cfg,

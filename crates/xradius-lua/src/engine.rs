@@ -1,0 +1,615 @@
+//! Per-worker Lua VMs and the stage pipeline.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use mlua::{
+    AnyUserData, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value as LuaValue, VmState,
+};
+use serde::Deserialize;
+use xradius_core::{Config, LocalBoxFuture, Outcome, Policy, PolicyFactory, Request};
+use xradius_proto::Code;
+
+use crate::request::{ReqState, Shared, wrap};
+use crate::stdlib;
+
+/// The `preset` value that selects a Lua policy.
+pub const PRESET: &str = "lua";
+
+/// Budget for steps run through `req:defer`, after the reply was sent.
+const DEFER_BUDGET: Duration = Duration::from_secs(10);
+/// Instructions between deadline checks.
+const HOOK_EVERY: u32 = 1000;
+/// A step running this long yields so other requests on the worker get a turn.
+const SLICE: Duration = Duration::from_millis(10);
+/// Pause after each slice of a long-running step.
+const SLICE_PAUSE: Duration = Duration::from_millis(1);
+/// How long a step may run where it cannot yield before it gets an error.
+const NON_YIELDING_LIMIT: Duration = Duration::from_millis(50);
+/// Past the deadline a step that cannot yield (inside a C call) gets an error instead.
+const KILL_GRACE: Duration = Duration::from_millis(100);
+/// The Lua deadline ends before the server's, so `on_fail` can still produce a reply.
+const DEADLINE_MARGIN: Duration = Duration::from_millis(100);
+
+/// `[lua]` in the configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaSettings {
+    /// Directories searched by `require` and for policy scripts.
+    #[serde(default = "default_path")]
+    pub path: Vec<PathBuf>,
+    #[serde(default = "default_memory")]
+    pub memory_limit_mb: usize,
+    /// Read-only settings exposed to Lua as `config`.
+    #[serde(default)]
+    pub config: toml::Table,
+}
+
+fn default_path() -> Vec<PathBuf> {
+    vec!["/etc/xradius/lua".into(), "/usr/share/xradius/lua".into()]
+}
+fn default_memory() -> usize {
+    256
+}
+
+/// `[policy.<name>]` with `preset = "lua"`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyConfig {
+    #[allow(dead_code)]
+    preset: String,
+    script: PathBuf,
+}
+
+#[derive(Debug)]
+struct FactoryInner {
+    settings: LuaSettings,
+    policies: Vec<(String, PathBuf)>,
+    deadline: Duration,
+}
+
+/// Creates one Lua VM per worker holding every `preset = "lua"` policy.
+#[derive(Debug, Clone)]
+pub struct LuaPolicyFactory {
+    inner: Arc<FactoryInner>,
+}
+
+impl LuaPolicyFactory {
+    pub fn from_config(cfg: &Config) -> Result<Self, String> {
+        let mut settings: LuaSettings = cfg
+            .lua
+            .clone()
+            .try_into()
+            .map_err(|e| format!("[lua]: {e}"))?;
+        for p in &mut settings.path {
+            if p.is_relative() {
+                *p = cfg.base_dir.join(&*p);
+            }
+        }
+        let mut dirs = settings.path.clone();
+        dirs.push(cfg.base_dir.clone());
+        let mut policies = Vec::new();
+        for (name, table) in &cfg.policies {
+            if table.get("preset").and_then(|v| v.as_str()) != Some(PRESET) {
+                continue;
+            }
+            let pc: PolicyConfig = table
+                .clone()
+                .try_into()
+                .map_err(|e| format!("policy {name}: {e}"))?;
+            let file = stdlib::find_script(&dirs, &pc.script).ok_or_else(|| {
+                format!(
+                    "policy {name}: script {} not found in lua.path or next to the configuration",
+                    pc.script.display()
+                )
+            })?;
+            policies.push((name.clone(), file));
+        }
+        Ok(Self {
+            inner: Arc::new(FactoryInner {
+                settings,
+                policies,
+                deadline: Duration::from_millis(cfg.server.deadline_ms),
+            }),
+        })
+    }
+
+    pub fn policy_names(&self) -> Vec<String> {
+        self.inner.policies.iter().map(|(n, _)| n.clone()).collect()
+    }
+}
+
+impl PolicyFactory for LuaPolicyFactory {
+    fn create(&self, worker: usize) -> Result<Box<dyn Policy>, String> {
+        let vm = Vm::new(&self.inner, worker).map_err(|e| e.to_string())?;
+        Ok(Box::new(LuaPolicy { vm: Rc::new(vm) }))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnFail {
+    Drop,
+    Reject,
+}
+
+struct PolicyDef {
+    name: String,
+    preprocess: Vec<Function>,
+    authorize: Vec<Function>,
+    authenticate: Option<Table>,
+    post_auth: Vec<Function>,
+    reject: Vec<Function>,
+    notfound: Vec<Function>,
+    accounting: Vec<Function>,
+    finally: Vec<Function>,
+    shutdown: Option<Function>,
+    on_fail: OnFail,
+    deadline: Duration,
+}
+
+struct Vm {
+    lua: Lua,
+    policies: HashMap<String, Rc<PolicyDef>>,
+    builtin_auth: Table,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        for p in self.policies.values() {
+            if let Some(f) = &p.shutdown
+                && let Err(e) = f.call::<()>(())
+            {
+                tracing::warn!(target: "xradius::lua", policy = %p.name, error = %e, "shutdown failed");
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rcode {
+    Ok,
+    Updated,
+    Noop,
+    Notfound,
+    Reject,
+    Fail,
+    Handled,
+}
+
+impl Rcode {
+    fn parse(v: &LuaValue) -> Option<Self> {
+        Some(match v {
+            LuaValue::Nil => Self::Noop,
+            LuaValue::String(s) => match &*s.to_str().ok()? {
+                "ok" => Self::Ok,
+                "updated" => Self::Updated,
+                "noop" => Self::Noop,
+                "notfound" => Self::Notfound,
+                "reject" => Self::Reject,
+                "fail" => Self::Fail,
+                "handled" => Self::Handled,
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Updated => 4,
+            Self::Ok => 3,
+            Self::Notfound => 2,
+            _ => 1,
+        }
+    }
+
+    fn stops(self) -> bool {
+        matches!(self, Self::Reject | Self::Fail | Self::Handled)
+    }
+}
+
+fn functions(t: &Table, key: &str) -> mlua::Result<Vec<Function>> {
+    match t.get::<Option<Table>>(key)? {
+        Some(list) => list.sequence_values::<Function>().collect(),
+        None => Ok(Vec::new()),
+    }
+}
+
+impl Vm {
+    fn new(inner: &FactoryInner, worker: usize) -> mlua::Result<Self> {
+        let lua = Lua::new_with(
+            StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::COROUTINE,
+            LuaOptions::new(),
+        )?;
+        lua.set_memory_limit(inner.settings.memory_limit_mb.saturating_mul(1024 * 1024))?;
+        stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
+
+        let require: Function = lua.globals().get("require")?;
+        let radius: Table = require.call("radius")?;
+        let make_policy: Function = radius.get("policy")?;
+        let builtin_auth: Table = radius.get("auth")?;
+
+        let lua_deadline = inner
+            .deadline
+            .saturating_sub(DEADLINE_MARGIN)
+            .max(Duration::from_millis(50));
+        let mut policies = HashMap::new();
+        for (name, file) in &inner.policies {
+            let src = std::fs::read(file).map_err(|e| {
+                mlua::Error::runtime(format!(
+                    "policy {name}: cannot read {}: {e}",
+                    file.display()
+                ))
+            })?;
+            let returned: LuaValue = lua
+                .load(src)
+                .set_name(format!("@{}", file.display()))
+                .call(())?;
+            let t: Table = make_policy
+                .call(returned)
+                .map_err(|e| mlua::Error::runtime(format!("policy {name}: {e}")))?;
+            let on_fail = match t.get::<Option<String>>("on_fail")?.as_deref() {
+                Some("reject") => OnFail::Reject,
+                _ => OnFail::Drop,
+            };
+            let deadline = match t.get::<Option<u64>>("deadline_ms")? {
+                Some(ms) => Duration::from_millis(ms).min(lua_deadline),
+                None => lua_deadline,
+            };
+            if let Some(init) = t.get::<Option<Function>>("init")? {
+                let ctx = lua.create_table()?;
+                ctx.raw_set("worker", worker)?;
+                ctx.raw_set("policy", name.as_str())?;
+                init.call::<()>(ctx)
+                    .map_err(|e| mlua::Error::runtime(format!("policy {name}: init: {e}")))?;
+            }
+            policies.insert(
+                name.clone(),
+                Rc::new(PolicyDef {
+                    name: name.clone(),
+                    preprocess: functions(&t, "preprocess")?,
+                    authorize: functions(&t, "authorize")?,
+                    authenticate: t.get("authenticate")?,
+                    post_auth: functions(&t, "post_auth")?,
+                    reject: functions(&t, "reject")?,
+                    notfound: functions(&t, "notfound")?,
+                    accounting: functions(&t, "accounting")?,
+                    finally: functions(&t, "finally")?,
+                    shutdown: t.get("shutdown")?,
+                    on_fail,
+                    deadline,
+                }),
+            );
+        }
+
+        // State leaks through accidental globals; after loading, new globals are errors.
+        lua.load(
+            r#"setmetatable(_G, { __newindex = function(_, k)
+                error("assignment to undeclared global '" .. tostring(k) .. "' (use local)", 2)
+            end })"#,
+        )
+        .set_name("=freeze")
+        .exec()?;
+
+        Ok(Self {
+            lua,
+            policies,
+            builtin_auth,
+        })
+    }
+
+    async fn run(self: Rc<Self>, req: Request) -> Outcome {
+        let Some(p) = self.policies.get(&*req.policy).cloned() else {
+            return Outcome::Drop(format!("no Lua policy {}", req.policy));
+        };
+        let code = req.code;
+        let deadline = req.received + p.deadline;
+        let st: Shared = Rc::new(RefCell::new(ReqState {
+            req,
+            reply: Vec::new(),
+            deadline,
+            defers: Vec::new(),
+        }));
+        let (ud, control) = match wrap(&self.lua, st.clone()) {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::error!(target: "xradius::lua", policy = %p.name, error = %e, "cannot build request object");
+                return Outcome::Drop("internal error".into());
+            }
+        };
+        let run = Run {
+            vm: &self,
+            p: &p,
+            st: &st,
+            ud: &ud,
+            control: &control,
+            deadline,
+        };
+        let outcome = match code {
+            Code::ACCESS_REQUEST => run.access().await,
+            Code::ACCOUNTING_REQUEST => run.accounting().await,
+            other => Outcome::Drop(format!("{other} is not handled by Lua policies")),
+        };
+        run.stage("finally", &p.finally).await;
+
+        let defers = std::mem::take(&mut st.borrow_mut().defers);
+        if !defers.is_empty() {
+            let vm = self.clone();
+            tokio::task::spawn_local(async move {
+                let deadline = Instant::now() + DEFER_BUDGET;
+                for f in defers {
+                    let rc = vm.step(&p.name, "defer", &f, &ud, deadline).await;
+                    if rc == Rcode::Fail {
+                        tracing::warn!(target: "xradius::lua", policy = %p.name, "deferred step failed");
+                    }
+                }
+            });
+        }
+        outcome
+    }
+
+    /// Runs one step as its own coroutine under the deadline.
+    async fn step(
+        &self,
+        policy: &str,
+        stage: &str,
+        f: &Function,
+        ud: &AnyUserData,
+        deadline: Instant,
+    ) -> Rcode {
+        let result = async {
+            let thread = self.lua.create_thread(f.clone())?;
+            let last_yield = Cell::new(Instant::now());
+            let yielded = Rc::new(Cell::new(false));
+            let flag = yielded.clone();
+            thread.set_hook(
+                HookTriggers::new().every_nth_instruction(HOOK_EVERY),
+                move |_, _| {
+                    let now = Instant::now();
+                    if now >= deadline + KILL_GRACE {
+                        return Err(mlua::Error::runtime("deadline exceeded"));
+                    }
+                    // Still flagged: the last yield was skipped because Lua runs inside a C
+                    // call (e.g. a table.sort comparator) and this step is blocking the worker.
+                    if flag.get() && now.duration_since(last_yield.get()) >= NON_YIELDING_LIMIT {
+                        return Err(mlua::Error::runtime(
+                            "step ran too long inside a non-yieldable call (C function or metamethod)",
+                        ));
+                    }
+                    // A hook yield cannot be caught by pcall; the timeout below ends the step.
+                    if !flag.get() && (now >= deadline || now.duration_since(last_yield.get()) >= SLICE) {
+                        last_yield.set(now);
+                        flag.set(true);
+                        return Ok(VmState::Yield);
+                    }
+                    Ok(VmState::Continue)
+                },
+            )?;
+            let mut fut = std::pin::pin!(thread.into_async::<LuaValue>(ud.clone())?);
+            let run = async {
+                loop {
+                    let polled = std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+                        Poll::Ready(v) => Poll::Ready(Some(v)),
+                        Poll::Pending if yielded.replace(false) => Poll::Ready(None),
+                        Poll::Pending => Poll::Pending,
+                    })
+                    .await;
+                    match polled {
+                        Some(v) => return v,
+                        // After a time-slice yield, leave the run queue briefly: a task that
+                        // re-wakes at once keeps the LocalSet from picking up new requests.
+                        None => tokio::time::sleep(SLICE_PAUSE).await,
+                    }
+                }
+            };
+            match tokio::time::timeout_at(deadline.into(), run).await {
+                Ok(r) => r,
+                Err(_) => Err(mlua::Error::runtime("deadline exceeded")),
+            }
+        }
+        .await;
+        match result {
+            Ok(v) => Rcode::parse(&v).unwrap_or_else(|| {
+                tracing::error!(target: "xradius::lua", policy, stage, value = ?v, "step returned an invalid return code");
+                Rcode::Fail
+            }),
+            Err(e) => {
+                tracing::error!(target: "xradius::lua", policy, stage, error = %e, "step failed");
+                Rcode::Fail
+            }
+        }
+    }
+}
+
+struct Run<'a> {
+    vm: &'a Vm,
+    p: &'a PolicyDef,
+    st: &'a Shared,
+    ud: &'a AnyUserData,
+    control: &'a Table,
+    deadline: Instant,
+}
+
+impl Run<'_> {
+    async fn stage(&self, name: &str, steps: &[Function]) -> Rcode {
+        let mut result = Rcode::Noop;
+        for f in steps {
+            let rc = self
+                .vm
+                .step(&self.p.name, name, f, self.ud, self.deadline)
+                .await;
+            if rc.stops() {
+                return rc;
+            }
+            if rc.rank() > result.rank() {
+                result = rc;
+            }
+        }
+        result
+    }
+
+    fn reply(&self) -> Vec<xradius_proto::Avp> {
+        self.st.borrow().reply.clone()
+    }
+
+    /// Outcome for a stage result that ends processing, if it does.
+    async fn terminal(&self, rc: Rcode) -> Option<Outcome> {
+        match rc {
+            Rcode::Reject => Some(self.reject().await),
+            Rcode::Fail => Some(self.fail().await),
+            Rcode::Handled => Some(self.handled()),
+            _ => None,
+        }
+    }
+
+    async fn access(&self) -> Outcome {
+        let rc = self.stage("preprocess", &self.p.preprocess).await;
+        if let Some(o) = self.terminal(rc).await {
+            return o;
+        }
+        let rc = self.stage("authorize", &self.p.authorize).await;
+        if rc == Rcode::Notfound {
+            // Side effects only (e.g. report to a portal); they must not delay the reject.
+            self.st
+                .borrow_mut()
+                .defers
+                .extend(self.p.notfound.iter().cloned());
+            return self.reject().await;
+        }
+        if let Some(o) = self.terminal(rc).await {
+            return o;
+        }
+        match self.authenticate().await {
+            Rcode::Ok | Rcode::Updated => {}
+            rc @ (Rcode::Fail | Rcode::Handled) => {
+                return self
+                    .terminal(rc)
+                    .await
+                    .unwrap_or_else(|| Outcome::Drop(String::new()));
+            }
+            _ => return self.reject().await,
+        }
+        let rc = self.stage("post_auth", &self.p.post_auth).await;
+        if let Some(o) = self.terminal(rc).await {
+            return o;
+        }
+        Outcome::Accept(self.reply())
+    }
+
+    async fn authenticate(&self) -> Rcode {
+        let auth_type = match self.control.get::<Option<String>>("auth_type") {
+            Ok(Some(t)) => t,
+            Ok(None) => match self.inferred_auth_type() {
+                Some(t) => t.to_string(),
+                None => {
+                    tracing::debug!(target: "xradius::lua", policy = %self.p.name, "no control.auth_type; rejecting");
+                    return Rcode::Reject;
+                }
+            },
+            Err(e) => {
+                tracing::error!(target: "xradius::lua", policy = %self.p.name, error = %e, "control.auth_type must be a string");
+                return Rcode::Fail;
+            }
+        };
+        let custom = self
+            .p
+            .authenticate
+            .as_ref()
+            .and_then(|t| t.get::<Option<Function>>(auth_type.as_str()).ok().flatten());
+        let f = match custom {
+            Some(f) => f,
+            None => match self
+                .vm
+                .builtin_auth
+                .get::<Option<Function>>(auth_type.as_str())
+            {
+                Ok(Some(f)) => f,
+                _ => {
+                    tracing::error!(target: "xradius::lua", policy = %self.p.name, auth_type, "no authenticator for this auth_type");
+                    return Rcode::Fail;
+                }
+            },
+        };
+        self.vm
+            .step(&self.p.name, "authenticate", &f, self.ud, self.deadline)
+            .await
+    }
+
+    /// PAP or CHAP when a cleartext password is known and the request carries one.
+    fn inferred_auth_type(&self) -> Option<&'static str> {
+        let known: LuaValue = self.control.get("cleartext_password").ok()?;
+        if known.is_nil() {
+            return None;
+        }
+        let s = self.st.borrow();
+        if s.req.get("User-Password").is_some() {
+            Some("pap")
+        } else if s.req.get("CHAP-Password").is_some() {
+            Some("chap")
+        } else {
+            None
+        }
+    }
+
+    async fn reject(&self) -> Outcome {
+        // Attributes prepared for an accept (VLAN, ...) never go out in a reject.
+        self.st.borrow_mut().reply.clear();
+        if self.stage("reject", &self.p.reject).await == Rcode::Handled {
+            return self.handled();
+        }
+        Outcome::Reject(self.reply())
+    }
+
+    async fn fail(&self) -> Outcome {
+        match self.p.on_fail {
+            OnFail::Drop => Outcome::Drop("policy failed".into()),
+            OnFail::Reject => self.reject().await,
+        }
+    }
+
+    /// A step built the reply itself; `control.response` says which packet to send.
+    fn handled(&self) -> Outcome {
+        let response = self
+            .control
+            .get::<Option<String>>("response")
+            .ok()
+            .flatten();
+        match response.as_deref() {
+            Some("accept") => Outcome::Accept(self.reply()),
+            Some("reject") => Outcome::Reject(self.reply()),
+            Some("challenge") => Outcome::Challenge(self.reply()),
+            Some("drop") => Outcome::Drop("dropped by policy".into()),
+            other => {
+                tracing::error!(target: "xradius::lua", policy = %self.p.name, response = ?other, "step returned handled without a valid control.response");
+                Outcome::Drop("handled without response".into())
+            }
+        }
+    }
+
+    async fn accounting(&self) -> Outcome {
+        let rc = self.stage("preprocess", &self.p.preprocess).await;
+        if matches!(rc, Rcode::Reject | Rcode::Fail) {
+            return Outcome::Drop("accounting preprocess failed".into());
+        }
+        // Without a response the NAS retries, so failures to store are never acknowledged.
+        match self.stage("accounting", &self.p.accounting).await {
+            Rcode::Reject | Rcode::Fail => Outcome::Drop("accounting failed".into()),
+            _ => Outcome::AccountingResponse(self.reply()),
+        }
+    }
+}
+
+struct LuaPolicy {
+    vm: Rc<Vm>,
+}
+
+impl Policy for LuaPolicy {
+    fn handle<'a>(&'a self, req: &'a Request) -> LocalBoxFuture<'a, Outcome> {
+        Box::pin(self.vm.clone().run(req.clone()))
+    }
+}

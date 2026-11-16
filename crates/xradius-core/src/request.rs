@@ -1,5 +1,6 @@
 //! The request handed to a policy, the outcome it returns, and the policy traits.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -119,5 +120,75 @@ where
 {
     fn create(&self, _worker: usize) -> Result<Box<dyn Policy>, String> {
         Ok(Box::new(FnPolicy(self.0.clone())))
+    }
+}
+
+/// Routes each policy name to the factory that implements it (static, Lua, ...).
+#[derive(Clone, Default)]
+pub struct PolicyRouter {
+    factories: Vec<Arc<dyn PolicyFactory>>,
+    routes: Arc<HashMap<String, usize>>,
+}
+
+impl std::fmt::Debug for PolicyRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PolicyRouter")
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PolicyRouter {
+    /// Routes `names` to `factory`. A later route for the same name wins.
+    pub fn add(
+        &mut self,
+        names: impl IntoIterator<Item = String>,
+        factory: Arc<dyn PolicyFactory>,
+    ) {
+        let idx = self.factories.len();
+        self.factories.push(factory);
+        let routes = Arc::make_mut(&mut self.routes);
+        for n in names {
+            routes.insert(n, idx);
+        }
+    }
+
+    pub fn handles(&self, name: &str) -> bool {
+        self.routes.contains_key(name)
+    }
+}
+
+impl PolicyFactory for PolicyRouter {
+    fn create(&self, worker: usize) -> Result<Box<dyn Policy>, String> {
+        let instances = self
+            .factories
+            .iter()
+            .map(|f| f.create(worker))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Box::new(Routed {
+            instances,
+            routes: self.routes.clone(),
+        }))
+    }
+}
+
+struct Routed {
+    instances: Vec<Box<dyn Policy>>,
+    routes: Arc<HashMap<String, usize>>,
+}
+
+impl Policy for Routed {
+    fn handle<'a>(&'a self, req: &'a Request) -> LocalBoxFuture<'a, Outcome> {
+        match self
+            .routes
+            .get(&*req.policy)
+            .and_then(|&i| self.instances.get(i))
+        {
+            Some(p) => p.handle(req),
+            None => {
+                let reason = format!("no policy named {}", req.policy);
+                Box::pin(async move { Outcome::Drop(reason) })
+            }
+        }
     }
 }

@@ -33,6 +33,12 @@ pub struct Config {
     /// Policy name → policy-specific settings, interpreted by the policy factory.
     #[serde(default, rename = "policy")]
     pub policies: BTreeMap<String, toml::Table>,
+    /// `[lua]` settings, interpreted by the Lua engine.
+    #[serde(default)]
+    pub lua: toml::Table,
+    /// Directory of the configuration file; relative paths resolve against it.
+    #[serde(skip)]
+    pub base_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -169,7 +175,8 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
-        let cfg = Self::parse(&text)?;
+        let mut cfg = Self::parse(&text)?;
+        cfg.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         Ok(cfg)
     }
 
@@ -206,10 +213,10 @@ impl Config {
             if c.networks.is_empty() {
                 return bad(format!("client {}: networks is empty", c.name));
             }
-            if let Some(p) = &c.policy {
-                if !known(p) {
-                    return bad(format!("client {} uses unknown policy {p}", c.name));
-                }
+            if let Some(p) = &c.policy
+                && !known(p)
+            {
+                return bad(format!("client {} uses unknown policy {p}", c.name));
             }
         }
         Ok(())

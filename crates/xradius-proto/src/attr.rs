@@ -104,10 +104,10 @@ impl Value {
 
     /// Text form; enumerated integers render as their name when `dict` knows it.
     pub fn display(&self, dict: &Dictionary, id: AttrId) -> String {
-        if let Some(n) = self.as_u64() {
-            if let Some(name) = dict.value_name(id, n) {
-                return name.to_string();
-            }
+        if let Some(n) = self.as_u64()
+            && let Some(name) = dict.value_name(id, n)
+        {
+            return name.to_string();
         }
         self.to_string()
     }
@@ -197,11 +197,11 @@ pub fn decode_attributes(
 ) -> Vec<Avp> {
     let mut flat: Vec<(AttrId, &[u8])> = Vec::with_capacity(raw.len());
     for a in raw {
-        if a.typ == ATTR_VENDOR_SPECIFIC {
-            if let Some(subs) = split_vsa(dict, &a.value) {
-                flat.extend(subs);
-                continue;
-            }
+        if a.typ == ATTR_VENDOR_SPECIFIC
+            && let Some(subs) = split_vsa(dict, &a.value)
+        {
+            flat.extend(subs);
+            continue;
         }
         flat.push((AttrId::std(a.typ.into()), &a.value));
     }
@@ -281,11 +281,11 @@ fn decode_value(def: &AttrDef, bytes: &[u8], crypto: Option<CryptoCtx<'_>>) -> A
             }
             _ => {
                 let always = def.encrypt == Encrypt::Salted;
-                if let Some(&t) = b.first() {
-                    if always || t <= 0x1f {
-                        tag = (t != 0).then_some(t);
-                        b = &b[1..];
-                    }
+                if let Some(&t) = b.first()
+                    && (always || t <= 0x1f)
+                {
+                    tag = (t != 0).then_some(t);
+                    b = &b[1..];
                 }
             }
         }

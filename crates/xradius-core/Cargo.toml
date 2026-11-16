@@ -19,8 +19,13 @@ ipnet.workspace = true
 rand.workspace = true
 subtle.workspace = true
 
+[features]
+# Test helpers for this and downstream crates' tests.
+testing = []
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+xradius-core = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

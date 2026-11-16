@@ -8,10 +8,14 @@ pub mod request;
 pub mod server;
 pub mod static_policy;
 pub mod stats;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod worker;
 
 pub use client::{Client, ClientTable};
 pub use config::Config;
-pub use request::{FnPolicy, Outcome, Policy, PolicyFactory, Request};
+pub use request::{
+    FnPolicy, LocalBoxFuture, Outcome, Policy, PolicyFactory, PolicyRouter, Request,
+};
 pub use server::{ServerHandle, StartError, start};
 pub use stats::StatsSnapshot;
