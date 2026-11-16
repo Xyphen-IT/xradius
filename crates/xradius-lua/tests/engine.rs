@@ -613,3 +613,93 @@ async fn mschapv2_without_eap() {
     h.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn password_then_totp_over_access_challenge() {
+    use hmac::{Hmac, Mac};
+    let totp = |t: u64| {
+        let mut m = Hmac::<sha1::Sha1>::new_from_slice(b"12345678901234567890").unwrap();
+        m.update(&(t / 30).to_be_bytes());
+        let h = m.finalize().into_bytes();
+        let o = usize::from(h[19] & 0x0f);
+        let v = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]) % 1_000_000;
+        format!("{v:06}")
+    };
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let (h, dict) = start(&config("mfa", 1, "")).await;
+    let c = TestClient::new(dict.clone()).await;
+    let state_id = dict.attr("State").unwrap().id;
+    let (cr, hr) = (&c, &h);
+    let first = |id: u8| {
+        ask(
+            cr,
+            hr,
+            id,
+            &[("User-Name", "alice"), ("User-Password", "pw")],
+        )
+    };
+
+    let (code, avps) = first(1).await.unwrap();
+    assert_eq!(code, Code::ACCESS_CHALLENGE);
+    assert_eq!(
+        text(&dict, &avps, "Reply-Message").unwrap(),
+        "Enter your one-time code"
+    );
+    let state = avps
+        .iter()
+        .find(|a| a.id == state_id)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    let hex = |b: &[u8]| {
+        format!(
+            "0x{}",
+            b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+        )
+    };
+    let otp = totp(now());
+    let second = |id: u8, code: String, st: String| async move {
+        ask(
+            cr,
+            hr,
+            id,
+            &[
+                ("User-Name", "alice"),
+                ("User-Password", &code),
+                ("State", &st),
+            ],
+        )
+        .await
+    };
+    assert_eq!(
+        second(2, otp.clone(), hex(&state)).await.unwrap().0,
+        Code::ACCESS_ACCEPT
+    );
+    // The State is single use: a replay starts over, and the code is no password.
+    assert_eq!(
+        second(3, otp, hex(&state)).await.unwrap().0,
+        Code::ACCESS_REJECT
+    );
+    // A wrong code is refused.
+    let (_, avps) = first(4).await.unwrap();
+    let state = avps
+        .iter()
+        .find(|a| a.id == state_id)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        second(5, "000000".into(), hex(&state)).await.unwrap().0,
+        Code::ACCESS_REJECT
+    );
+    h.shutdown().await;
+}

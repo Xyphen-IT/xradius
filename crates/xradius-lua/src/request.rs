@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use mlua::LuaSerdeExt;
 use mlua::{
     AnyUserData, Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue,
 };
@@ -24,6 +25,38 @@ pub(crate) struct ReqState {
 }
 
 pub(crate) type Shared = Rc<RefCell<ReqState>>;
+
+/// `req.state` kept between Access-Challenge rounds, keyed by the State we sent.
+type ChallengeMap = std::collections::HashMap<[u8; 16], (Instant, serde_json::Value)>;
+const CHALLENGE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn challenges() -> &'static std::sync::Mutex<ChallengeMap> {
+    static C: std::sync::OnceLock<std::sync::Mutex<ChallengeMap>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Stores `req.state` for the next round; returns the State to send.
+pub(crate) fn save_challenge_state(v: serde_json::Value) -> [u8; 16] {
+    let key: [u8; 16] = rand::random();
+    let mut m = challenges()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    if m.len() > 100_000 {
+        m.retain(|_, (t, _)| now.duration_since(*t) < CHALLENGE_TTL);
+    }
+    m.insert(key, (now, v));
+    key
+}
+
+fn take_challenge_state(state: &[u8]) -> Option<serde_json::Value> {
+    let key: [u8; 16] = state.try_into().ok()?;
+    let (t, v) = challenges()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&key)?;
+    (t.elapsed() < CHALLENGE_TTL).then_some(v)
+}
 
 /// The Rust side of a `req` table, under the hidden key `_st`.
 pub(crate) struct ReqHandle(pub Shared);
@@ -95,6 +128,21 @@ pub(crate) fn req_metatable(lua: &Lua) -> mlua::Result<Table> {
                 },
                 "client" => LuaValue::Table(client_table(lua, r)?),
                 "log" => LuaValue::UserData(lua.create_userdata(ReqLog::from(r))?),
+                // State of an earlier Access-Challenge round (not for EAP, which keeps
+                // its own sessions); a table either way, written back on a challenge.
+                "state" => {
+                    let saved = (r.get("EAP-Message").is_none())
+                        .then(|| {
+                            r.get("State")
+                                .and_then(Value::as_bytes)
+                                .and_then(take_challenge_state)
+                        })
+                        .flatten();
+                    match saved {
+                        Some(v) => lua.to_value(&v)?,
+                        None => LuaValue::Table(lua.create_table()?),
+                    }
+                }
                 "request" | "reply" => LuaValue::UserData(lua.create_userdata(AttrView {
                     st: st.clone(),
                     writable: &*key == "reply",

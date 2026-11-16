@@ -83,6 +83,8 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
     crate::metrics::install(lua)?;
     crate::coa::install(lua)?;
     crate::pg::install(lua)?;
+    crate::ldap::install(lua)?;
+    crate::totp::install(lua)?;
 
     lua.set_named_registry_value(LOADED_KEY, lua.create_table()?)?;
     let dirs = path.to_vec();

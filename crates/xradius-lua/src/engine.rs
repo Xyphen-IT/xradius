@@ -795,6 +795,9 @@ impl Run<'_> {
             .get::<Option<String>>("response")
             .ok()
             .flatten();
+        if response.as_deref() == Some("challenge") {
+            self.save_state();
+        }
         match response.as_deref() {
             Some("accept") => Outcome::Accept(self.reply()),
             Some("reject") => Outcome::Reject(self.reply()),
@@ -803,6 +806,41 @@ impl Run<'_> {
             other => {
                 tracing::error!(target: "xradius::lua", policy = %self.p.name, response = ?other, "step returned handled without a valid control.response");
                 Outcome::Drop("handled without response".into())
+            }
+        }
+    }
+
+    /// Keeps a non-empty `req.state` for the next round and adds its State, unless the
+    /// step already set one (EAP does).
+    fn save_state(&self) {
+        use mlua::LuaSerdeExt;
+        let Ok(LuaValue::Table(t)) = self.ud.raw_get::<LuaValue>("state") else {
+            return;
+        };
+        if t.pairs::<LuaValue, LuaValue>().next().is_none() {
+            return;
+        }
+        let mut s = self.st.borrow_mut();
+        let Some(id) = s.req.dict.attr("State").map(|d| d.id) else {
+            return;
+        };
+        if s.reply.iter().any(|a| a.id == id) {
+            return;
+        }
+        match self
+            .vm
+            .lua
+            .from_value::<serde_json::Value>(LuaValue::Table(t))
+        {
+            Ok(v) => {
+                let key = crate::request::save_challenge_state(v);
+                s.reply.push(xradius_proto::Avp::new(
+                    id,
+                    xradius_proto::Value::Bytes(key.to_vec()),
+                ));
+            }
+            Err(e) => {
+                tracing::error!(target: "xradius::lua", policy = %self.p.name, error = %e, "req.state cannot be kept (JSON-like values only)");
             }
         }
     }

@@ -5,11 +5,13 @@ mod coa;
 mod eap;
 mod engine;
 mod http;
+mod ldap;
 mod metrics;
 mod pg;
 mod request;
 mod stdlib;
 mod test_runner;
+mod totp;
 mod util;
 
 pub use cache::{flush_caches, invalidate};
