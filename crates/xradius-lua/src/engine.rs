@@ -17,6 +17,7 @@ use xradius_proto::Code;
 
 use crate::request::{ReqState, Shared, wrap};
 use crate::stdlib;
+use crate::util::Phase;
 
 /// The `preset` value that selects a Lua policy.
 pub const PRESET: &str = "lua";
@@ -231,6 +232,7 @@ impl Vm {
             LuaOptions::new(),
         )?;
         lua.set_memory_limit(inner.settings.memory_limit_mb.saturating_mul(1024 * 1024))?;
+        lua.set_app_data(Phase::Loading);
         stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
 
         let require: Function = lua.globals().get("require")?;
@@ -299,6 +301,7 @@ impl Vm {
         )
         .set_name("=freeze")
         .exec()?;
+        lua.set_app_data(Phase::Serving);
 
         Ok(Self {
             lua,

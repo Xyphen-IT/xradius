@@ -52,6 +52,11 @@ impl ServerHandle {
         self.stats.snapshot()
     }
 
+    /// Live counters, e.g. for the metrics endpoint.
+    pub fn live_stats(&self) -> Arc<Stats> {
+        self.stats.clone()
+    }
+
     /// Replaces the policies on every worker. Each worker builds the new generation
     /// alongside the current one; only if all succeed is it swapped in. Requests in
     /// flight finish on the generation they started with.

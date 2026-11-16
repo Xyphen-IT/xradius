@@ -24,6 +24,11 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
         toml_to_lua(lua, &toml::Value::Table(config.clone()))?,
     )?;
 
+    crate::util::install(lua)?;
+    crate::http::install(lua)?;
+    crate::cache::install(lua)?;
+    crate::metrics::install(lua)?;
+
     lua.set_named_registry_value(LOADED_KEY, lua.create_table()?)?;
     let dirs = path.to_vec();
     g.raw_set(

@@ -111,6 +111,14 @@ fn main() -> anyhow::Result<()> {
             let path = cli.config.clone();
             rt.block_on(async move {
                 let handle = xradius_core::start(&l.cfg, l.dict, l.clients, l.factory).await?;
+                if let Some(addr) = l.cfg.observability.metrics_bind {
+                    let stats = handle.live_stats();
+                    tokio::spawn(async move {
+                        if let Err(e) = xradius_core::metrics::serve(addr, stats).await {
+                            tracing::error!(%addr, error = %e, "metrics endpoint failed");
+                        }
+                    });
+                }
                 let mut signals = Signals::new();
                 loop {
                     match signals.next().await {

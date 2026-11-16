@@ -33,12 +33,21 @@ pub struct Config {
     /// Policy name → policy-specific settings, interpreted by the policy factory.
     #[serde(default, rename = "policy")]
     pub policies: BTreeMap<String, toml::Table>,
+    #[serde(default)]
+    pub observability: ObservabilityConfig,
     /// `[lua]` settings, interpreted by the Lua engine.
     #[serde(default)]
     pub lua: toml::Table,
     /// Directory of the configuration file; relative paths resolve against it.
     #[serde(skip)]
     pub base_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservabilityConfig {
+    /// Address for the Prometheus `/metrics` endpoint; off when unset.
+    pub metrics_bind: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
