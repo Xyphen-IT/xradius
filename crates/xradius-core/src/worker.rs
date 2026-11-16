@@ -242,6 +242,13 @@ async fn run_policy(
     };
 
     let is_access = packet.code == Code::ACCESS_REQUEST;
+    let sessions = crate::sessions::store();
+    match &outcome {
+        _ if is_access => sessions.record_auth(&req, outcome.label()),
+        // Only what was acknowledged; otherwise the NAS resends it anyway.
+        Outcome::AccountingResponse(_) => sessions.record_accounting(&req),
+        _ => {}
+    }
     let (code, avps) = match outcome.clone() {
         Outcome::Accept(a) if is_access => (Code::ACCESS_ACCEPT, a),
         Outcome::Reject(a) if is_access => (Code::ACCESS_REJECT, a),

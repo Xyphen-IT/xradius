@@ -130,6 +130,10 @@ pub async fn start(
     factory: Arc<dyn PolicyFactory>,
 ) -> Result<ServerHandle, StartError> {
     let clients = Arc::new(LiveClients::new(clients));
+    crate::coa::set_live(Arc::new(crate::coa::Live {
+        clients: clients.clone(),
+        dict: dict.clone(),
+    }));
     let stats = Arc::new(Stats::default());
     let shared = Arc::new(Shared {
         dict,

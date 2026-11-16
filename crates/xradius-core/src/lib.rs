@@ -1,12 +1,14 @@
 //! Server engine: listeners, client table, workers and the policy interface.
 
 pub mod client;
+pub mod coa;
 pub mod config;
 pub mod dedup;
 pub mod dictionary;
 pub mod metrics;
 pub mod request;
 pub mod server;
+pub mod sessions;
 pub mod static_policy;
 pub mod stats;
 #[cfg(feature = "testing")]

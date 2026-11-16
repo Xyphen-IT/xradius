@@ -38,12 +38,22 @@ pub struct Config {
     pub policies: BTreeMap<String, toml::Table>,
     #[serde(default)]
     pub observability: ObservabilityConfig,
+    /// HTTP control API; off when absent.
+    pub control: Option<ControlConfig>,
     /// `[lua]` settings, interpreted by the Lua engine.
     #[serde(default)]
     pub lua: toml::Table,
     /// Directory of the configuration file; relative paths resolve against it.
     #[serde(skip)]
     pub base_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlConfig {
+    pub bind: SocketAddr,
+    /// Bearer token clients must send; required.
+    pub token_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -186,6 +196,8 @@ pub struct ClientConfig {
     pub rate_limit_pps: Option<u32>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Port for Disconnect/CoA requests to this client (default 3799).
+    pub coa_port: Option<u16>,
 }
 
 impl Config {

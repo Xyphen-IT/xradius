@@ -21,6 +21,8 @@ pub struct Client {
     pub policy: Option<String>,
     pub rate_limit_pps: Option<u32>,
     pub tags: Vec<String>,
+    /// Port for Disconnect/CoA requests (default 3799).
+    pub coa_port: Option<u16>,
 }
 
 impl Client {
@@ -34,6 +36,7 @@ impl Client {
             policy: None,
             rate_limit_pps: None,
             tags: Vec::new(),
+            coa_port: None,
         }
     }
 
@@ -62,6 +65,7 @@ impl Client {
             policy: c.policy.clone(),
             rate_limit_pps: c.rate_limit_pps,
             tags: c.tags.clone(),
+            coa_port: c.coa_port,
             ..Self::new(
                 c.name.clone(),
                 secret,
