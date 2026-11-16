@@ -5,9 +5,11 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p out && rm -f out/*
 dc() { docker compose -f compose.yml "$@"; }
-trap 'dc logs xradiusd > out/xradiusd.log 2>&1; dc logs netbox > out/netbox.log 2>&1; dc logs postgres > out/postgres.log 2>&1; dc down -t 1 >/dev/null 2>&1' EXIT
+trap 'dc logs xradiusd > out/xradiusd.log 2>&1; dc logs netbox > out/netbox.log 2>&1; dc logs postgres > out/postgres.log 2>&1; dc down -v -t 1 >/dev/null 2>&1' EXIT
 
 dc up -d --build
+# The classic builder keeps each build stage as a dangling image; remove ours.
+docker image prune -f --filter label=xradius.build-stage=1 >/dev/null
 dc exec -T xradiusd xradiusd -c /etc/xradius/xradius.toml check
 dc exec -d nas python3 -I /lab/dm-responder.py /lab/config/secrets/switches /lab/out/dm.log
 sleep 2

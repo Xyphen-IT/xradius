@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 C=${1:-64}; D=${2:-15}
 dc() { docker compose -f compose.yml "$@"; }
-trap 'dc down -t 1 >/dev/null 2>&1' EXIT
+trap 'dc down -v -t 1 >/dev/null 2>&1' EXIT
 out="results-$(date +%Y%m%d-%H%M).md"
 
 # The same 10,000 MACs (VLAN 120) for xradius (macs.csv) and FreeRADIUS (users file).
@@ -22,6 +22,8 @@ with open("macs.csv", "w") as c, open("freeradius/users", "w") as u:
 PY
 
 dc build -q xradiusd
+# The classic builder keeps each build stage as a dangling image; remove ours.
+docker image prune -f --filter label=xradius.build-stage=1 >/dev/null
 dc up -d --wait pg >/dev/null 2>&1; dc up -d load >/dev/null 2>&1
 # FreeRADIUS' own PostgreSQL schema, read from its image (not copied into this repo).
 docker run --rm --entrypoint cat freeradius/freeradius-server:latest-3.2 \
