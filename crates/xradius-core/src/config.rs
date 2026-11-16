@@ -208,10 +208,29 @@ impl Config {
         })?;
         let mut cfg = Self::parse(&text)?;
         cfg.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        if cfg.server.state_dir.is_relative() {
-            cfg.server.state_dir = cfg.base_dir.join(&cfg.server.state_dir);
-        }
+        cfg.resolve_paths();
         Ok(cfg)
+    }
+
+    /// Makes relative paths absolute against `base_dir` (the configuration's directory),
+    /// so they do not depend on the working directory.
+    pub fn resolve_paths(&mut self) {
+        let base = self.base_dir.clone();
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        fix(&mut self.server.state_dir);
+        self.server.dictionaries.iter_mut().for_each(fix);
+        for c in &mut self.clients {
+            if let Some(p) = &mut c.secret_file {
+                fix(p);
+            }
+        }
+        if let Some(c) = &mut self.control {
+            fix(&mut c.token_file);
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
@@ -287,6 +306,26 @@ require_message_authenticator = false
 [policy.mab]
 preset = "static"
 "#;
+
+    #[test]
+    fn relative_paths_follow_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("xradius-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("secrets")).unwrap();
+        std::fs::write(
+            dir.join("x.toml"),
+            "[[listener]]\nname = \"a\"\nbind = \"127.0.0.1:0\"\ntype = \"auth\"\npolicy = \"p\"\n\
+             [[client]]\nname = \"c\"\nnetworks = [\"10.0.0.0/8\"]\nsecret_file = \"secrets/c\"\n\
+             [policy.p]\npreset = \"static\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&dir.join("x.toml")).unwrap();
+        assert_eq!(
+            cfg.clients[0].secret_file.as_deref(),
+            Some(dir.join("secrets/c").as_path())
+        );
+        assert_eq!(cfg.server.state_dir, PathBuf::from("/var/lib/xradius"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_sample() {
