@@ -8,9 +8,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use mlua::{
-    AnyUserData, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value as LuaValue, VmState,
-};
+use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value as LuaValue, VmState};
 use serde::Deserialize;
 use xradius_core::{Config, LocalBoxFuture, Outcome, Policy, PolicyFactory, Request};
 use xradius_proto::Code;
@@ -24,6 +22,8 @@ pub const PRESET: &str = "lua";
 
 /// Budget for steps run through `req:defer`, after the reply was sent.
 const DEFER_BUDGET: Duration = Duration::from_secs(10);
+/// Finished coroutines kept per VM for reuse.
+const THREAD_POOL: usize = 256;
 /// Instructions between deadline checks.
 const HOOK_EVERY: u32 = 1000;
 /// A step running this long yields so other requests on the worker get a turn.
@@ -214,8 +214,21 @@ struct PolicyDef {
     deadline: Duration,
 }
 
+/// Deadline state of the step running on this VM. A worker runs one coroutine at a
+/// time, so one global hook (installed once, no per-step allocation) reads it.
+#[derive(Debug, Clone, Copy)]
+struct StepClock {
+    deadline: Instant,
+    last_yield: Instant,
+    yielded: bool,
+}
+
 struct Vm {
     lua: Lua,
+    /// Metatable of every `req` table (lazy fields and methods).
+    req_mt: Table,
+    clock: Rc<Cell<Option<StepClock>>>,
+    pool: RefCell<Vec<mlua::Thread>>,
     policies: HashMap<String, Rc<PolicyDef>>,
     builtin_auth: Table,
     /// Identity of `radius.auth.accept`, which is short-circuited.
@@ -335,11 +348,46 @@ impl Vm {
             LuaOptions::new(),
         )?;
         lua.set_memory_limit(inner.settings.memory_limit_mb.saturating_mul(1024 * 1024))?;
+        // Requests create a few short-lived tables each; the generational collector
+        // handles that pattern with far less work than the incremental one.
+        lua.gc_set_mode(mlua::state::GcMode::Generational(
+            mlua::state::GcGenParams::default(),
+        ));
         lua.set_app_data(Phase::Loading);
         lua.set_app_data(crate::cache::StateDir(inner.settings.state_dir.clone()));
         lua.set_app_data(inner.pg.clone());
         lua.set_app_data(crate::pg::ValidateSql(worker == 0));
         stdlib::install(&lua, &inner.settings.path, &inner.settings.config)?;
+        let clock: Rc<Cell<Option<StepClock>>> = Rc::new(Cell::new(None));
+        let hook_clock = clock.clone();
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(HOOK_EVERY),
+            move |_, _| {
+                // Outside a step (loading, init) there is no deadline.
+                let Some(mut c) = hook_clock.get() else {
+                    return Ok(VmState::Continue);
+                };
+                let now = Instant::now();
+                if now >= c.deadline + KILL_GRACE {
+                    return Err(mlua::Error::runtime("deadline exceeded"));
+                }
+                // Still flagged: the last yield was skipped because Lua runs inside a C
+                // call (e.g. a table.sort comparator) and this step is blocking the worker.
+                if c.yielded && now.duration_since(c.last_yield) >= NON_YIELDING_LIMIT {
+                    return Err(mlua::Error::runtime(
+                        "step ran too long inside a non-yieldable call (C function or metamethod)",
+                    ));
+                }
+                // A hook yield cannot be caught by pcall; the step's timeout ends it.
+                if !c.yielded && (now >= c.deadline || now.duration_since(c.last_yield) >= SLICE) {
+                    c.last_yield = now;
+                    c.yielded = true;
+                    hook_clock.set(Some(c));
+                    return Ok(VmState::Yield);
+                }
+                Ok(VmState::Continue)
+            },
+        )?;
 
         let require: Function = lua.globals().get("require")?;
         let radius: Table = require.call("radius")?;
@@ -402,8 +450,12 @@ impl Vm {
         lua.set_app_data(Phase::Serving);
 
         let accept_ptr = builtin_auth.get::<Function>("accept")?.to_pointer();
+        let req_mt = crate::request::req_metatable(&lua)?;
         Ok(Self {
+            req_mt,
             lua,
+            clock,
+            pool: RefCell::new(Vec::new()),
             policies,
             builtin_auth,
             accept_ptr,
@@ -422,7 +474,7 @@ impl Vm {
             deadline,
             defers: Vec::new(),
         }));
-        let (ud, control) = match wrap(&self.lua, st.clone()) {
+        let (ud, control) = match wrap(&self.lua, st.clone(), &self.req_mt) {
             Ok(x) => x,
             Err(e) => {
                 tracing::error!(target: "xradius::lua", policy = %p.name, error = %e, "cannot build request object");
@@ -466,44 +518,53 @@ impl Vm {
         policy: &str,
         stage: &str,
         f: &Function,
-        ud: &AnyUserData,
+        ud: &Table,
         deadline: Instant,
     ) -> Rcode {
         let result = async {
-            let thread = self.lua.create_thread(f.clone())?;
-            let last_yield = Cell::new(Instant::now());
-            let yielded = Rc::new(Cell::new(false));
-            let flag = yielded.clone();
-            thread.set_hook(
-                HookTriggers::new().every_nth_instruction(HOOK_EVERY),
-                move |_, _| {
-                    let now = Instant::now();
-                    if now >= deadline + KILL_GRACE {
-                        return Err(mlua::Error::runtime("deadline exceeded"));
-                    }
-                    // Still flagged: the last yield was skipped because Lua runs inside a C
-                    // call (e.g. a table.sort comparator) and this step is blocking the worker.
-                    if flag.get() && now.duration_since(last_yield.get()) >= NON_YIELDING_LIMIT {
-                        return Err(mlua::Error::runtime(
-                            "step ran too long inside a non-yieldable call (C function or metamethod)",
-                        ));
-                    }
-                    // A hook yield cannot be caught by pcall; the timeout below ends the step.
-                    if !flag.get() && (now >= deadline || now.duration_since(last_yield.get()) >= SLICE) {
-                        last_yield.set(now);
-                        flag.set(true);
-                        return Ok(VmState::Yield);
-                    }
-                    Ok(VmState::Continue)
-                },
-            )?;
-            let mut fut = std::pin::pin!(thread.into_async::<LuaValue>(ud.clone())?);
+            let pooled = self.pool.borrow_mut().pop();
+            let thread = match pooled {
+                Some(t) if t.reset(f.clone()).is_ok() => t,
+                _ => self.lua.create_thread(f.clone())?,
+            };
+            let clock = Cell::new(StepClock {
+                deadline,
+                last_yield: Instant::now(),
+                yielded: false,
+            });
+            let mut fut = std::pin::pin!(thread.clone().into_async::<LuaValue>(ud.clone())?);
+            // Set after a time-slice yield; see below.
+            let after_slice = Cell::new(false);
             let run = async {
                 loop {
-                    let polled = std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
-                        Poll::Ready(v) => Poll::Ready(Some(v)),
-                        Poll::Pending if yielded.replace(false) => Poll::Ready(None),
-                        Poll::Pending => Poll::Pending,
+                    let polled = std::future::poll_fn(|cx| {
+                        // The global hook reads this step's clock while Lua runs.
+                        self.clock.set(Some(clock.get()));
+                        let r = fut.as_mut().poll(cx);
+                        if let Some(c) = self.clock.take() {
+                            clock.set(c);
+                        }
+                        match r {
+                            Poll::Ready(v) => Poll::Ready(Some(v)),
+                            Poll::Pending if clock.get().yielded => {
+                                let mut c = clock.get();
+                                c.yielded = false;
+                                clock.set(c);
+                                after_slice.set(true);
+                                Poll::Ready(None)
+                            }
+                            Poll::Pending => {
+                                // A slice yield can land in mlua's async wrapper between
+                                // polling a Rust future and yielding "pending". If that
+                                // future completed during the pause, its wake-up is gone
+                                // and the resumed wrapper would wait forever (until the
+                                // deadline). One extra wake makes it poll the future again.
+                                if after_slice.replace(false) {
+                                    cx.waker().wake_by_ref();
+                                }
+                                Poll::Pending
+                            }
+                        }
                     })
                     .await;
                     match polled {
@@ -514,10 +575,19 @@ impl Vm {
                     }
                 }
             };
-            match tokio::time::timeout_at(deadline.into(), run).await {
+            let r = match tokio::time::timeout_at(deadline.into(), run).await {
                 Ok(r) => r,
                 Err(_) => Err(mlua::Error::runtime("deadline exceeded")),
+            };
+            // Only cleanly finished coroutines are reused; resetting one that died in an
+            // error (or was cut off) would hand that error to the next step.
+            if r.is_ok() && thread.is_finished() {
+                let mut pool = self.pool.borrow_mut();
+                if pool.len() < THREAD_POOL {
+                    pool.push(thread);
+                }
             }
+            r
         }
         .await;
         match result {
@@ -537,7 +607,7 @@ struct Run<'a> {
     vm: &'a Vm,
     p: &'a PolicyDef,
     st: &'a Shared,
-    ud: &'a AnyUserData,
+    ud: &'a Table,
     control: &'a Table,
     deadline: Instant,
 }

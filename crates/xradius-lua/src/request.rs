@@ -5,8 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use mlua::{
-    AnyUserData, Function, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods,
-    Value as LuaValue,
+    AnyUserData, Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue,
 };
 use subtle::ConstantTimeEq;
 use xradius_core::Request;
@@ -24,107 +23,89 @@ pub(crate) struct ReqState {
 
 pub(crate) type Shared = Rc<RefCell<ReqState>>;
 
-pub(crate) struct LuaReq {
-    pub st: Shared,
-    pub control: Table,
-    pub vars: Table,
-    client: std::cell::OnceCell<Table>,
-    // Created on first use, then reused for the rest of the request.
-    request: std::cell::OnceCell<AnyUserData>,
-    reply: std::cell::OnceCell<AnyUserData>,
-    log: std::cell::OnceCell<AnyUserData>,
+/// The Rust side of a `req` table, under the hidden key `_st`.
+pub(crate) struct ReqHandle(pub Shared);
+
+impl UserData for ReqHandle {}
+
+/// Field under which a `req` table keeps its [`ReqHandle`].
+const ST: &str = "_st";
+
+/// The state behind a `req` table.
+pub(crate) fn state(req: &Table) -> mlua::Result<Shared> {
+    let ud: AnyUserData = req.raw_get(ST)?;
+    let h = ud.borrow::<ReqHandle>()?;
+    Ok(h.0.clone())
 }
 
-impl LuaReq {
-    fn view(
-        cell: &std::cell::OnceCell<AnyUserData>,
-        make: impl FnOnce() -> mlua::Result<AnyUserData>,
-    ) -> mlua::Result<AnyUserData> {
-        if let Some(v) = cell.get() {
-            return Ok(v.clone());
-        }
-        let v = make()?;
-        let _ = cell.set(v.clone());
-        Ok(v)
-    }
-}
-
-impl LuaReq {
-    pub fn new(lua: &Lua, st: Shared) -> mlua::Result<Self> {
-        Ok(Self {
-            request: std::cell::OnceCell::new(),
-            reply: std::cell::OnceCell::new(),
-            log: std::cell::OnceCell::new(),
-            st,
-            control: lua.create_table()?,
-            vars: lua.create_table()?,
-            client: std::cell::OnceCell::new(),
-        })
-    }
-}
-
-impl UserData for LuaReq {
-    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("type", |_, t| Ok(t.st.borrow().req.code.name()));
-        f.add_field_method_get("id", |_, t| Ok(t.st.borrow().req.identifier));
-        f.add_field_method_get("src_ip", |_, t| Ok(t.st.borrow().req.src.ip().to_string()));
-        f.add_field_method_get("src_port", |_, t| Ok(t.st.borrow().req.src.port()));
-        f.add_field_method_get("listener", |_, t| {
-            Ok(t.st.borrow().req.listener.to_string())
-        });
-        f.add_field_method_get("policy", |_, t| Ok(t.st.borrow().req.policy.to_string()));
-        f.add_field_method_get("nas_type", |_, t| {
-            Ok(t.st.borrow().req.client.nas_type.clone())
-        });
-        f.add_field_method_get("client", |lua, t| {
-            if let Some(c) = t.client.get() {
-                return Ok(c.clone());
-            }
-            let c = client_table(lua, &t.st.borrow().req)?;
-            let _ = t.client.set(c.clone());
-            Ok(c)
-        });
-        f.add_field_method_get("control", |_, t| Ok(t.control.clone()));
-        f.add_field_method_get("vars", |_, t| Ok(t.vars.clone()));
-        f.add_field_method_get("request", |lua, t| {
-            LuaReq::view(&t.request, || {
-                lua.create_userdata(AttrView {
-                    st: t.st.clone(),
-                    writable: false,
-                })
-            })
-        });
-        f.add_field_method_get("reply", |lua, t| {
-            LuaReq::view(&t.reply, || {
-                lua.create_userdata(AttrView {
-                    st: t.st.clone(),
-                    writable: true,
-                })
-            })
-        });
-        f.add_field_method_get("log", |lua, t| {
-            LuaReq::view(&t.log, || {
-                lua.create_userdata(ReqLog::from(&t.st.borrow().req))
-            })
-        });
-    }
-
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("deadline_remaining_ms", |_, t, ()| {
-            let left =
-                t.st.borrow()
-                    .deadline
-                    .saturating_duration_since(Instant::now());
+/// `req` is a plain table, so `req.vars` and `req.control` cost no call into Rust.
+/// Everything else is produced on first access by `__index` and then cached in the
+/// table: fields (type, id, src_ip, src_port, listener, policy, nas_type, client,
+/// request, reply, log) and methods (defer, check_password, deadline_remaining_ms).
+pub(crate) fn req_metatable(lua: &Lua) -> mlua::Result<Table> {
+    let methods = lua.create_table()?;
+    methods.raw_set(
+        "deadline_remaining_ms",
+        lua.create_function(|_, t: Table| {
+            let left = state(&t)?
+                .borrow()
+                .deadline
+                .saturating_duration_since(Instant::now());
             Ok(left.as_millis() as i64)
-        });
-        m.add_method("defer", |_, t, f: Function| {
-            t.st.borrow_mut().defers.push(f);
+        })?,
+    )?;
+    methods.raw_set(
+        "defer",
+        lua.create_function(|_, (t, f): (Table, Function)| {
+            state(&t)?.borrow_mut().defers.push(f);
             Ok(())
-        });
-        m.add_method("check_password", |_, t, pw: mlua::LuaString| {
-            Ok(check_password(&t.st.borrow().req, &pw.as_bytes()))
-        });
-    }
+        })?,
+    )?;
+    methods.raw_set(
+        "check_password",
+        lua.create_function(|_, (t, pw): (Table, mlua::LuaString)| {
+            Ok(check_password(&state(&t)?.borrow().req, &pw.as_bytes()))
+        })?,
+    )?;
+    let index = lua.create_function(move |lua, (t, key): (Table, mlua::LuaString)| {
+        let key = key.to_str()?;
+        if let Some(m) = methods.raw_get::<Option<Function>>(&*key)? {
+            t.raw_set(&*key, m.clone())?;
+            return Ok(LuaValue::Function(m));
+        }
+        let st = state(&t)?;
+        let v = {
+            let s = st.borrow();
+            let r = &s.req;
+            match &*key {
+                "type" => match r.code.name() {
+                    Some(n) => LuaValue::String(lua.create_string(n)?),
+                    None => LuaValue::Integer(i64::from(r.code.0)),
+                },
+                "id" => LuaValue::Integer(i64::from(r.identifier)),
+                "src_ip" => LuaValue::String(lua.create_string(r.src.ip().to_string())?),
+                "src_port" => LuaValue::Integer(i64::from(r.src.port())),
+                "listener" => LuaValue::String(lua.create_string(&*r.listener)?),
+                "policy" => LuaValue::String(lua.create_string(&*r.policy)?),
+                "nas_type" => match &r.client.nas_type {
+                    Some(n) => LuaValue::String(lua.create_string(n)?),
+                    None => return Ok(LuaValue::Nil),
+                },
+                "client" => LuaValue::Table(client_table(lua, r)?),
+                "log" => LuaValue::UserData(lua.create_userdata(ReqLog::from(r))?),
+                "request" | "reply" => LuaValue::UserData(lua.create_userdata(AttrView {
+                    st: st.clone(),
+                    writable: &*key == "reply",
+                })?),
+                _ => return Ok(LuaValue::Nil),
+            }
+        };
+        t.raw_set(&*key, v.clone())?;
+        Ok(v)
+    })?;
+    let mt = lua.create_table()?;
+    mt.raw_set("__index", index)?;
+    Ok(mt)
 }
 
 fn client_table(lua: &Lua, req: &Request) -> mlua::Result<Table> {
@@ -152,10 +133,10 @@ fn attr_mac(req: &Request, name: &str) -> Option<Option<[u8; 6]>> {
 /// Native `radius.std.mab_detector`: the same rules as the Lua version, without a
 /// Lua/Rust round trip per attribute. Sets vars.mac, vars.mab and control.auth_type.
 pub(crate) fn mab_detector(lua: &Lua, check_password_too: bool) -> mlua::Result<Function> {
-    lua.create_function(move |_, ud: AnyUserData| {
-        let r = ud.borrow::<LuaReq>()?;
+    lua.create_function(move |_, t: Table| {
+        let shared = state(&t)?;
         let mac = {
-            let st = r.st.borrow();
+            let st = shared.borrow();
             let req = &st.req;
             let Some(Some(user)) = attr_mac(req, "User-Name") else {
                 return Ok("noop");
@@ -183,10 +164,12 @@ pub(crate) fn mab_detector(lua: &Lua, check_password_too: bool) -> mlua::Result<
             }
             crate::stdlib::format_mac(&user, "colon").unwrap_or_default()
         };
-        r.vars.raw_set("mac", mac)?;
-        r.vars.raw_set("mab", true)?;
-        if r.control.raw_get::<LuaValue>("auth_type")?.is_nil() {
-            r.control.raw_set("auth_type", "mab")?;
+        let vars: Table = t.raw_get("vars")?;
+        vars.raw_set("mac", mac)?;
+        vars.raw_set("mab", true)?;
+        let control: Table = t.raw_get("control")?;
+        if control.raw_get::<LuaValue>("auth_type")?.is_nil() {
+            control.raw_set("auth_type", "mab")?;
         }
         Ok("updated")
     })
@@ -195,9 +178,9 @@ pub(crate) fn mab_detector(lua: &Lua, check_password_too: bool) -> mlua::Result<
 /// Native common part of the NAS profiles: renders the RFC fields of an abstract
 /// result (vlan, ip/pool, IPv6 prefixes, timeouts, class) in one call.
 pub(crate) fn render_common(lua: &Lua) -> mlua::Result<Function> {
-    lua.create_function(|_, (ud, r): (AnyUserData, Table)| {
-        let lr = ud.borrow::<LuaReq>()?;
-        let mut st = lr.st.borrow_mut();
+    lua.create_function(|_, (t, r): (Table, Table)| {
+        let shared = state(&t)?;
+        let mut st = shared.borrow_mut();
         let dict = st.req.dict.clone();
         let mut set = |name: &str, v: LuaValue| -> mlua::Result<()> {
             let def = lookup(&dict, name)?;
@@ -522,9 +505,13 @@ pub(crate) fn from_lua(dict: &Dictionary, def: &AttrDef, v: LuaValue) -> mlua::R
     Value::parse(dict, def, &text).map_err(|e| mlua::Error::runtime(e.to_string()))
 }
 
-/// Wraps the request in Lua objects for one policy run.
-pub(crate) fn wrap(lua: &Lua, st: Shared) -> mlua::Result<(AnyUserData, Table)> {
-    let r = LuaReq::new(lua, st)?;
-    let control = r.control.clone();
-    Ok((lua.create_userdata(r)?, control))
+/// Wraps the request in a `req` table for one policy run.
+pub(crate) fn wrap(lua: &Lua, st: Shared, mt: &Table) -> mlua::Result<(Table, Table)> {
+    let t = lua.create_table_with_capacity(0, 8)?;
+    let control = lua.create_table()?;
+    t.raw_set(ST, lua.create_userdata(ReqHandle(st))?)?;
+    t.raw_set("control", control.clone())?;
+    t.raw_set("vars", lua.create_table()?)?;
+    t.set_metatable(Some(mt.clone()))?;
+    Ok((t, control))
 }

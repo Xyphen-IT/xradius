@@ -28,6 +28,26 @@ function cases.sleep() time.sleep_ms(100) return "ok" end
 
 function cases.fast() return "ok" end
 
+-- Every lazy field and method of req, twice (the second read is cached).
+function cases.fields(req)
+  for _ = 1, 2 do
+    assert(req.type == "Access-Request", req.type)
+    assert(math.type(req.id) == "integer")
+    assert(req.src_ip == "127.0.0.1", req.src_ip)
+    assert(math.type(req.src_port) == "integer")
+    assert(req.listener == "auth" and req.policy == "edge")
+    assert(req.nas_type == nil)
+    assert(req.client.name == "lab" and req.client.ip == "127.0.0.1" and #req.client.tags == 0)
+    assert(req.request["User-Name"] == "fields")
+    assert(req:deadline_remaining_ms() > 0)
+    assert(req:check_password("nope") == false)
+    req.log:info("fields ok")
+    assert(req.unknown_field == nil)
+  end
+  req:defer(function() end)
+  return "ok"
+end
+
 function cases.challenge(req)
   req.reply["State"] = "round-1"
   req.reply["Reply-Message"] = "enter code"

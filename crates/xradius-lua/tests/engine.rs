@@ -267,6 +267,14 @@ async fn errors_follow_on_fail() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn request_fields_and_methods() {
+    let (h, dict) = start(&config("edge", 1, "")).await;
+    let c = TestClient::new(dict.clone()).await;
+    assert_eq!(edge(&c, &h, 1, "fields").await, Some(Code::ACCESS_ACCEPT));
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn handled_step_sends_challenge() {
     let (h, dict) = start(&config("edge", 1, "")).await;
     let c = TestClient::new(dict.clone()).await;
@@ -460,15 +468,51 @@ async fn native_mab_detector_matches_the_lua_one() {
     let (good_chap, ch) = chap("aabbccddeeff");
     let (bad_chap, _) = chap("wrong");
     let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
-        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "AA-BB-CC-DD-EE-FF"),
-              ("Calling-Station-Id", "aa:bb:cc:dd:ee:ff")], true),
+        (
+            vec![
+                ("User-Name", "aabbccddeeff"),
+                ("User-Password", "AA-BB-CC-DD-EE-FF"),
+                ("Calling-Station-Id", "aa:bb:cc:dd:ee:ff"),
+            ],
+            true,
+        ),
         (vec![("User-Name", "aabb.ccdd.eeff")], true),
-        (vec![("User-Name", "aabbccddeeff"), ("Calling-Station-Id", "00-00-00-00-00-01")], false),
-        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "secret")], false),
-        (vec![("User-Name", "aabbccddeeff"), ("CHAP-Password", &good_chap), ("CHAP-Challenge", &ch)], true),
-        (vec![("User-Name", "aabbccddeeff"), ("CHAP-Password", &bad_chap), ("CHAP-Challenge", &ch)], false),
+        (
+            vec![
+                ("User-Name", "aabbccddeeff"),
+                ("Calling-Station-Id", "00-00-00-00-00-01"),
+            ],
+            false,
+        ),
+        (
+            vec![("User-Name", "aabbccddeeff"), ("User-Password", "secret")],
+            false,
+        ),
+        (
+            vec![
+                ("User-Name", "aabbccddeeff"),
+                ("CHAP-Password", &good_chap),
+                ("CHAP-Challenge", &ch),
+            ],
+            true,
+        ),
+        (
+            vec![
+                ("User-Name", "aabbccddeeff"),
+                ("CHAP-Password", &bad_chap),
+                ("CHAP-Challenge", &ch),
+            ],
+            false,
+        ),
         (vec![("User-Name", "alice"), ("User-Password", "x")], false),
-        (vec![("User-Name", "aabbccddeeff"), ("User-Password", "secret"), ("NAS-Identifier", "ignore")], true),
+        (
+            vec![
+                ("User-Name", "aabbccddeeff"),
+                ("User-Password", "secret"),
+                ("NAS-Identifier", "ignore"),
+            ],
+            true,
+        ),
     ];
     for (i, (attrs, mab)) in cases.iter().enumerate() {
         let (_, avps) = ask(&c, &h, i as u8, attrs).await.unwrap();
