@@ -1,0 +1,3 @@
+# RFC 2867: Tunnel accounting
+ATTRIBUTE	Acct-Tunnel-Connection	68	string
+ATTRIBUTE	Acct-Tunnel-Packets-Lost 86	integer

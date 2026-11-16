@@ -1,0 +1,10 @@
+VENDOR		Mikrotik		14988
+BEGIN-VENDOR	Mikrotik
+ATTRIBUTE	Mikrotik-Recv-Limit	1	integer
+ATTRIBUTE	Mikrotik-Xmit-Limit	2	integer
+ATTRIBUTE	Mikrotik-Group		3	string
+ATTRIBUTE	Mikrotik-Rate-Limit	8	string
+ATTRIBUTE	Mikrotik-Realm		9	string
+ATTRIBUTE	Mikrotik-Host-IP	10	ipaddr
+ATTRIBUTE	Mikrotik-Address-List	19	string
+END-VENDOR	Mikrotik

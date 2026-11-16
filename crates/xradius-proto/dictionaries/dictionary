@@ -1,0 +1,18 @@
+# xradius core dictionary. Written from the RFCs; FreeRADIUS v3 syntax.
+$INCLUDE dictionary.rfc2865
+$INCLUDE dictionary.rfc2866
+$INCLUDE dictionary.rfc2867
+$INCLUDE dictionary.rfc2868
+$INCLUDE dictionary.rfc2869
+$INCLUDE dictionary.rfc3162
+$INCLUDE dictionary.rfc4372
+$INCLUDE dictionary.rfc4675
+$INCLUDE dictionary.rfc4818
+$INCLUDE dictionary.rfc5176
+$INCLUDE dictionary.rfc5580
+$INCLUDE dictionary.rfc6911
+$INCLUDE dictionary.cisco
+$INCLUDE dictionary.microsoft
+$INCLUDE dictionary.mikrotik
+$INCLUDE dictionary.dslforum
+$INCLUDE dictionary.wispr

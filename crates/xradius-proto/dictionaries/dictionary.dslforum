@@ -1,0 +1,8 @@
+# Broadband Forum (DSL Forum) access line attributes, RFC 4679
+VENDOR		DSL-Forum		3561
+BEGIN-VENDOR	DSL-Forum
+ATTRIBUTE	ADSL-Agent-Circuit-Id	1	string
+ATTRIBUTE	ADSL-Agent-Remote-Id	2	string
+ATTRIBUTE	Actual-Data-Rate-Upstream 129	integer
+ATTRIBUTE	Actual-Data-Rate-Downstream 130	integer
+END-VENDOR	DSL-Forum
