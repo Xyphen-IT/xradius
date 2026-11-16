@@ -14,6 +14,7 @@ license = "MIT OR Apache-2.0"
 xradius-proto = { path = "crates/xradius-proto" }
 xradius-core = { path = "crates/xradius-core" }
 xradius-lua = { path = "crates/xradius-lua" }
+xradius-eap = { path = "crates/xradius-eap" }
 
 thiserror = "2"
 hmac = "0.12"
@@ -21,7 +22,7 @@ md-5 = "0.10"
 subtle = "2.6"
 zeroize = { version = "1.8", features = ["derive"] }
 rand = "0.8"
-tokio = { version = "1.47", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "signal", "io-util"] }
+tokio = { version = "1.47", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "signal", "io-util", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 serde = { version = "1", features = ["derive"] }
