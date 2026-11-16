@@ -148,11 +148,11 @@ function M.preset(kind, extra_settings)
       end
       if pools and r.pool and not r.ip then
         local ip, err = pools:allocate(req, r.pool)
-        if not ip then
+        if err then
           req.log:warn("ippool: " .. tostring(err))
           return "reject"
         end
-        r.ip = ip
+        r.ip = ip  -- nil: not a server-side pool; the NAS allocates (Framed-Pool)
       end
       return nas.render(req, r)
     end

@@ -46,6 +46,11 @@ logs what would be rejected, for a safe rollout. Every option is in
 | `xradiusd test-auth` | one request through a policy, with the decision and reply |
 | `xradiusd snippet` | switch configuration per NAS type |
 
+ISPs: `freeradius-sql` reads an existing FreeRADIUS schema (radcheck/radreply/radacct,
+radippool). `isp-pppoe` and `isp-ipoe-opt82` turn a subscriber from SQL or REST into
+attributes for the BNG in `nas_type` (mikrotik, juniper, cisco, nokia, huawei, accel-ppp).
+Databases are defined as `[pg.<name>]` with `dsn_file`.
+
 Metrics: set `[observability] metrics_bind` for a Prometheus `/metrics` endpoint.
 
 Registration flow: when a portal has linked an unknown MAC in NetBox, it calls

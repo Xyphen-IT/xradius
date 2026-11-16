@@ -24,6 +24,7 @@ function M.new(db, opts)
       username = $5, expiry_time = localtimestamp + $6::bigint * interval '1 second'
     FROM cte WHERE p.id = cte.id
     RETURNING host(p.framedipaddress) AS ip]])
+  p.exists = db:prepare("SELECT 1 AS x FROM " .. t .. " WHERE pool_name = $1 LIMIT 1")
   p.extend = db:prepare("UPDATE " .. t .. [[ SET expiry_time = localtimestamp + $3::bigint * interval '1 second'
     WHERE nasipaddress = $1 AND pool_key = $2]])
   p.release = db:prepare("UPDATE " .. t .. [[ SET expiry_time = localtimestamp - interval '1 second'
@@ -37,13 +38,18 @@ function P:pool_key(req)
   return tostring(req.request[self.key] or "")
 end
 
---- Leases an address from `pool`; nil, err when the pool is exhausted or unreachable.
+--- Leases an address from `pool`. Returns the address; or nil, err when the pool is
+--- exhausted or the database unreachable; or nil, nil when no such pool exists here
+--- (a pool on the NAS itself, to send as Framed-Pool).
 function P:allocate(req, pool)
   local row, err = self.alloc:query_one(pool, self:pool_key(req), radacct.nas_ip(req),
     req.request["Calling-Station-Id"] or "", req.request["User-Name"] or "", self.lease)
   if err then return nil, err end
-  if not row then return nil, "pool " .. pool .. " is exhausted" end
-  return row.ip
+  if row then return row.ip end
+  local known, err2 = self.exists:query_one(pool)
+  if err2 then return nil, err2 end
+  if not known then return nil, nil end
+  return nil, "pool " .. pool .. " is exhausted"
 end
 
 --- Extends the lease on Start/Interim and expires it on Stop or a NAS restart.

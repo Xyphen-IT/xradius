@@ -5,6 +5,15 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: ci, POSTGRES_DB: radius }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      # Enables the SQL preset tests (crates/xradius-lua/tests/sql.rs).
+      XRADIUS_TEST_PG: host=localhost user=postgres password=ci dbname=radius
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

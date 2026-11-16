@@ -7,7 +7,26 @@ networks:
       config:
         - subnet: 10.213.77.0/24
 
+x-nas: &nas
+  build: { context: ., dockerfile: Dockerfile.nas }
+  command: ["sleep", "infinity"]
+  volumes:
+    - ./:/lab
+  cap_add: [NET_ADMIN, NET_RAW]
+
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: radius
+      POSTGRES_PASSWORD: lab-pg-password
+    volumes: ["./sql:/docker-entrypoint-initdb.d:ro"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "radius"]
+      interval: 1s
+      retries: 30
+    networks: { lab: { ipv4_address: 10.213.77.40 } }
+
   netbox:
     image: python:3.13-alpine
     command: ["python3", "-I", "/lab/fake-netbox.py", "8000"]
@@ -20,12 +39,25 @@ services:
       - ./config:/etc/xradius:ro
     tmpfs: ["/var/lib/xradius"]
     networks: { lab: { ipv4_address: 10.213.77.20 } }
-    depends_on: [netbox]
+    depends_on:
+      netbox: { condition: service_started }
+      postgres: { condition: service_healthy }
 
   nas:
-    build: { context: ., dockerfile: Dockerfile.nas }
-    command: ["sleep", "infinity"]
-    volumes:
-      - ./:/lab
-    cap_add: [NET_ADMIN, NET_RAW]
+    <<: *nas
     networks: { lab: { ipv4_address: 10.213.77.30 } }
+
+  # Sees all RADIUS traffic of xradiusd (shares its network namespace).
+  capture:
+    <<: *nas
+    network_mode: "service:xradiusd"
+    command: ["tshark", "-q", "-i", "eth0", "-f", "udp portrange 1812-1824 or udp port 3799", "-w", "/lab/out/lab.pcap"]
+    depends_on: [xradiusd]
+
+  # One BNG per NAS profile; each is a client with that nas_type.
+  nas-mikrotik: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.31 } } }
+  nas-juniper: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.32 } } }
+  nas-cisco: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.33 } } }
+  nas-nokia: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.34 } } }
+  nas-huawei: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.35 } } }
+  nas-accel-ppp: { <<: *nas, networks: { lab: { ipv4_address: 10.213.77.36 } } }

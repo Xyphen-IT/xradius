@@ -139,11 +139,15 @@ return function(cfg, name)
     end
     if ctl.pool and pools and req.reply["Framed-IP-Address"] == nil then
       local ip, err = pools:allocate(req, ctl.pool)
-      if not ip then
+      if err then
         req.log:warn("ippool: " .. tostring(err))
         return "reject"
       end
-      req.reply["Framed-IP-Address"] = ip
+      if ip then
+        req.reply["Framed-IP-Address"] = ip
+      else
+        req.reply["Framed-Pool"] = ctl.pool
+      end
     end
     return "ok"
   end

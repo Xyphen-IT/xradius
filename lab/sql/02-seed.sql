@@ -17,7 +17,7 @@ INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES
   -- '=' does not override alice's own Framed-IP-Address.
   ('silver', 'Framed-IP-Address', '=', '203.0.113.99');
 INSERT INTO radippool (pool_name, framedipaddress, expiry_time)
-  SELECT 'main', ('100.64.0.' || n)::inet, now() - interval '1 day' FROM generate_series(1, 3) n;
+  SELECT 'main', ('100.64.0.' || n)::inet, now() - interval '1 day' FROM generate_series(1, 20) n;
 
 INSERT INTO subscribers (username, password, enabled, rate_up, rate_down, pool, qos_in, qos_out,
   service, sla_profile, sub_profile, address_list) VALUES
