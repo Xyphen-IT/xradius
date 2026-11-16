@@ -6,6 +6,8 @@ pub mod config;
 pub mod dedup;
 pub mod dictionary;
 pub mod metrics;
+pub mod proxy;
+mod radsec;
 pub mod request;
 pub mod server;
 pub mod sessions;
@@ -13,6 +15,7 @@ pub mod static_policy;
 pub mod stats;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod tls;
 mod worker;
 
 pub use client::{Client, ClientTable, LiveClients};

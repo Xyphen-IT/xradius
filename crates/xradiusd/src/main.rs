@@ -102,6 +102,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
     let cfg = Config::load(path)?;
     let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
     let clients = ClientManager::new(&cfg)?;
+    xradius_core::proxy::validate(&cfg.proxy).map_err(anyhow::Error::msg)?;
     if let Some(c) = &cfg.control {
         control_token(&cfg.base_dir, &c.token_file)?;
     }
@@ -121,7 +122,7 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
         if !factory.handles(name) {
             let preset = table.get("preset").and_then(|v| v.as_str()).unwrap_or("");
             bail!(
-                "policy {name}: unknown preset {preset:?} (available: static, lua, netbox-mab, static-mab, or presets/<name>.lua in lua.path)"
+                "policy {name}: unknown preset {preset:?} (available: static, lua, netbox-mab, static-mab, freeradius-sql, isp-pppoe, isp-ipoe-opt82, proxy-realm, or presets/<name>.lua in lua.path)"
             );
         }
     }
@@ -347,6 +348,12 @@ async fn reload(handle: &xradius_core::ServerHandle, clients: &ClientManager, pa
             return;
         }
     };
+    if let Some(live) = xradius_core::coa::live()
+        && let Err(e) = xradius_core::proxy::configure(&loaded.cfg.proxy, live.dict.clone())
+    {
+        tracing::error!(error = %e, "reload failed; keeping the running proxy pools");
+        return;
+    }
     if let Err(e) = handle.reload(loaded.factory).await {
         tracing::error!(error = %e, "reload failed; keeping the running configuration");
         return;

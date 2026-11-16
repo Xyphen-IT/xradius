@@ -90,7 +90,7 @@ impl Client {
     }
 }
 
-fn read_secret(p: &Path) -> Result<SharedSecret, ConfigError> {
+pub(crate) fn read_secret(p: &Path) -> Result<SharedSecret, ConfigError> {
     let mut s = std::fs::read(p).map_err(|source| ConfigError::Read {
         path: p.to_path_buf(),
         source,

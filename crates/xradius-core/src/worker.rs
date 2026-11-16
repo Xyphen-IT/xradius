@@ -28,7 +28,14 @@ pub(crate) struct ListenerInfo {
     pub name: Arc<str>,
     pub kind: ListenerKind,
     pub policy: Arc<str>,
-    pub socket: Arc<UdpSocket>,
+}
+
+/// Where the reply to a job goes.
+#[derive(Debug, Clone)]
+pub(crate) enum Sink {
+    Udp(Arc<UdpSocket>),
+    /// A RadSec connection's writer.
+    Stream(mpsc::UnboundedSender<Vec<u8>>),
 }
 
 #[derive(Debug)]
@@ -38,6 +45,7 @@ pub(crate) struct Job {
     pub client: Arc<Client>,
     pub listener: Arc<ListenerInfo>,
     pub received: Instant,
+    pub sink: Sink,
 }
 
 #[derive(Debug)]
@@ -190,6 +198,7 @@ async fn handle_job(
         let code = match job.listener.kind {
             ListenerKind::Auth => Code::ACCESS_ACCEPT,
             ListenerKind::Acct => Code::ACCOUNTING_RESPONSE,
+            ListenerKind::Radsec => Code::ACCESS_ACCEPT,
         };
         encode(&packet, code, Vec::new(), secret, stats)
     } else {
@@ -317,7 +326,13 @@ fn encode(
 }
 
 fn send(job: &Job, bytes: &[u8], stats: &Stats) {
-    if let Err(e) = job.listener.socket.try_send_to(bytes, job.src) {
+    let r = match &job.sink {
+        Sink::Udp(s) => s.try_send_to(bytes, job.src).map(|_| ()),
+        Sink::Stream(tx) => tx
+            .send(bytes.to_vec())
+            .map_err(|_| std::io::Error::other("connection closed")),
+    };
+    if let Err(e) = r {
         inc(&stats.send_errors);
         tracing::warn!(src = %job.src, error = %e, "cannot send reply");
     }

@@ -43,6 +43,9 @@ pub struct Config {
     /// `[pg.<name>]` database pools, interpreted by the Lua engine.
     #[serde(default)]
     pub pg: BTreeMap<String, toml::Table>,
+    /// Upstream RADIUS servers for proxying.
+    #[serde(default)]
+    pub proxy: ProxyConfig,
     /// `[eap]` settings, interpreted by the Lua engine.
     #[serde(default)]
     pub eap: toml::Table,
@@ -146,6 +149,78 @@ fn default_queue() -> usize {
 pub enum ListenerKind {
     Auth,
     Acct,
+    /// RADIUS over TLS (RFC 6614): authentication, accounting and Status-Server.
+    Radsec,
+}
+
+/// Certificates for a RadSec listener or upstream.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    /// CA that signed the peer's certificate (required: RadSec authenticates both ends).
+    pub ca_file: PathBuf,
+    #[serde(default)]
+    pub crl_files: Vec<PathBuf>,
+    /// Name in the server certificate (upstreams); default: the address's IP.
+    pub server_name: Option<String>,
+}
+
+/// `[proxy.pool.<name>]`: upstream servers tried in order (failover).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolConfig {
+    #[serde(rename = "server")]
+    pub servers: Vec<UpstreamConfig>,
+    /// Wait per try.
+    #[serde(default = "default_proxy_timeout")]
+    pub timeout_ms: u64,
+    /// Extra tries per server over UDP (RadSec does not retransmit).
+    #[serde(default = "default_proxy_retries")]
+    pub retries: u32,
+    /// Status-Server probe interval; 0 turns health checks off.
+    #[serde(default = "default_status_interval")]
+    pub status_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamConfig {
+    /// Authentication (and RadSec) address.
+    pub address: SocketAddr,
+    /// Accounting address over UDP; default: the authentication port + 1.
+    pub acct_address: Option<SocketAddr>,
+    pub secret: Option<String>,
+    pub secret_file: Option<PathBuf>,
+    #[serde(default)]
+    pub transport: Transport,
+    pub tls: Option<TlsFiles>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Udp,
+    Radsec,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyConfig {
+    #[serde(default, rename = "pool")]
+    pub pools: BTreeMap<String, PoolConfig>,
+}
+
+fn default_proxy_timeout() -> u64 {
+    1000
+}
+fn default_proxy_retries() -> u32 {
+    2
+}
+fn default_status_interval() -> u64 {
+    10
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -156,6 +231,8 @@ pub struct ListenerConfig {
     #[serde(rename = "type")]
     pub kind: ListenerKind,
     pub policy: String,
+    /// Required for `type = "radsec"`.
+    pub tls: Option<TlsFiles>,
 }
 
 /// Message-Authenticator requirement for a client.
@@ -246,6 +323,35 @@ impl Config {
         if let Some(c) = &mut self.control {
             fix(&mut c.token_file);
         }
+        let fix_tls = |t: &mut TlsFiles| {
+            for p in [&mut t.cert_file, &mut t.key_file, &mut t.ca_file] {
+                if p.is_relative() {
+                    *p = base.join(&*p);
+                }
+            }
+            for p in &mut t.crl_files {
+                if p.is_relative() {
+                    *p = base.join(&*p);
+                }
+            }
+        };
+        for l in &mut self.listeners {
+            if let Some(t) = &mut l.tls {
+                fix_tls(t);
+            }
+        }
+        for p in self.proxy.pools.values_mut() {
+            for u in &mut p.servers {
+                if let Some(f) = &mut u.secret_file
+                    && f.is_relative()
+                {
+                    *f = base.join(&*f);
+                }
+                if let Some(t) = &mut u.tls {
+                    fix_tls(t);
+                }
+            }
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
@@ -264,6 +370,12 @@ impl Config {
         }
         let known = |p: &str| self.policies.contains_key(p);
         for l in &self.listeners {
+            if (l.kind == ListenerKind::Radsec) != l.tls.is_some() {
+                return bad(format!(
+                    "listener {}: tls is required for type = \"radsec\" and only allowed there",
+                    l.name
+                ));
+            }
             if !known(&l.policy) {
                 return bad(format!(
                     "listener {} uses unknown policy {}",

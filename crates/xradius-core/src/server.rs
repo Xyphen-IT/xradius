@@ -16,7 +16,7 @@ use crate::client::{Client, ClientTable, LiveClients};
 use crate::config::{Config, ListenerKind};
 use crate::request::PolicyFactory;
 use crate::stats::{Stats, StatsSnapshot, inc};
-use crate::worker::{self, Control, Job, ListenerInfo, Shared};
+use crate::worker::{self, Control, Job, ListenerInfo, Shared, Sink};
 
 #[derive(Debug, Error)]
 pub enum StartError {
@@ -134,6 +134,7 @@ pub async fn start(
         clients: clients.clone(),
         dict: dict.clone(),
     }));
+    crate::proxy::configure(&cfg.proxy, dict.clone()).map_err(StartError::Worker)?;
     let stats = Arc::new(Stats::default());
     let shared = Arc::new(Shared {
         dict,
@@ -161,6 +162,40 @@ pub async fn start(
     let mut addrs = Vec::new();
     let mut listeners = Vec::new();
     for l in &cfg.listeners {
+        let info = Arc::new(ListenerInfo {
+            name: Arc::from(l.name.as_str()),
+            kind: l.kind,
+            policy: Arc::from(l.policy.as_str()),
+        });
+        if l.kind == ListenerKind::Radsec {
+            let bind_err = |source| StartError::Bind {
+                name: l.name.clone(),
+                addr: l.bind,
+                source,
+            };
+            let tls = l
+                .tls
+                .as_ref()
+                .ok_or_else(|| StartError::Worker(format!("listener {}: tls missing", l.name)))?;
+            let tls = crate::tls::server_config(tls)
+                .map_err(|e| StartError::Worker(format!("listener {}: {e}", l.name)))?;
+            let tcp = tokio::net::TcpListener::bind(l.bind)
+                .await
+                .map_err(bind_err)?;
+            let local = tcp.local_addr().map_err(bind_err)?;
+            addrs.push((l.name.clone(), local));
+            tracing::info!(listener = %l.name, addr = %local, "listening (RadSec)");
+            listeners.push(tokio::spawn(crate::radsec::serve(
+                tcp,
+                tls,
+                info,
+                clients.clone(),
+                senders.clone(),
+                stats.clone(),
+                shutdown_rx.clone(),
+            )));
+            continue;
+        }
         let socket =
             bind_udp(l.bind, cfg.server.recv_buffer).map_err(|source| StartError::Bind {
                 name: l.name.clone(),
@@ -174,13 +209,8 @@ pub async fn start(
         })?;
         addrs.push((l.name.clone(), local));
         tracing::info!(listener = %l.name, addr = %local, kind = ?l.kind, "listening");
-        let info = Arc::new(ListenerInfo {
-            name: Arc::from(l.name.as_str()),
-            kind: l.kind,
-            policy: Arc::from(l.policy.as_str()),
-            socket: Arc::new(socket),
-        });
         listeners.push(tokio::spawn(listen(
+            Arc::new(socket),
             info,
             clients.clone(),
             senders.clone(),
@@ -228,6 +258,7 @@ struct Bucket {
 }
 
 async fn listen(
+    socket: Arc<UdpSocket>,
     info: Arc<ListenerInfo>,
     clients: Arc<LiveClients>,
     workers: Arc<[mpsc::Sender<Job>]>,
@@ -239,7 +270,7 @@ async fn listen(
     loop {
         let (len, src) = tokio::select! {
             _ = shutdown.changed() => break,
-            r = info.socket.recv_from(&mut buf) => match r {
+            r = socket.recv_from(&mut buf) => match r {
                 Ok(x) => x,
                 Err(e) => {
                     tracing::warn!(listener = %info.name, error = %e, "receive failed");
@@ -272,6 +303,7 @@ async fn listen(
             client,
             listener: info.clone(),
             received: Instant::now(),
+            sink: Sink::Udp(socket.clone()),
         };
         let idx = worker_index(src, workers.len());
         if workers[idx].try_send(job).is_err() {
@@ -280,14 +312,18 @@ async fn listen(
     }
 }
 
-fn code_allowed(kind: ListenerKind, code: Code) -> bool {
+pub(crate) fn code_allowed(kind: ListenerKind, code: Code) -> bool {
     match kind {
+        ListenerKind::Radsec => matches!(
+            code,
+            Code::ACCESS_REQUEST | Code::ACCOUNTING_REQUEST | Code::STATUS_SERVER
+        ),
         ListenerKind::Auth => matches!(code, Code::ACCESS_REQUEST | Code::STATUS_SERVER),
         ListenerKind::Acct => matches!(code, Code::ACCOUNTING_REQUEST | Code::STATUS_SERVER),
     }
 }
 
-fn worker_index(src: SocketAddr, n: usize) -> usize {
+pub(crate) fn worker_index(src: SocketAddr, n: usize) -> usize {
     let mut h = DefaultHasher::new();
     src.hash(&mut h);
     (h.finish() % n as u64) as usize
