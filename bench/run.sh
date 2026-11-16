@@ -39,16 +39,26 @@ ANALYZE;
 SQL
 
 {
-  echo "| Server | Config | Scenario | req/s | p50 ms | p99 ms | lost | non-OK |"
-  echo "|---|---|---|---:|---:|---:|---:|---:|"
+  echo "| Server | Config | Scenario | req/s | CPU µs/req | p50 ms | p99 ms | lost | non-OK |"
+  echo "|---|---|---|---:|---:|---:|---:|---:|---:|"
 } > "$out"
+
+# CPU ticks (1/100 s) used so far by the server under test (PID 1 of its container).
+ticks() { dc exec -T "$1" cat /proc/1/stat | awk '{print $14 + $15}'; }
 
 run() { # server config scenario host port kind [args]
   local server=$1 config=$2 scenario=$3 host=$4 port=$5 kind=$6; shift 6
+  local svc; svc=$([ "$server" = xradius ] && echo xradiusd || echo freeradius)
   [ "$kind" = acct ] && dc exec -T pg psql -q -U postgres -d radius -c "TRUNCATE radacct" >/dev/null
-  local r
+  local r t0 t1
+  # Warm up (pools, caches) outside the measured window, so CPU per request is clean.
+  dc exec -T load radbench --server "$host:$port" --secret bench-secret-123456 --kind "$kind" \
+    --concurrency "$C" --sockets 8 --duration 3 --warmup 0 "$@" >/dev/null
+  [ "$kind" = acct ] && dc exec -T pg psql -q -U postgres -d radius -c "TRUNCATE radacct" >/dev/null
+  t0=$(ticks "$svc")
   r=$(dc exec -T load radbench --server "$host:$port" --secret bench-secret-123456 --kind "$kind" \
-      --concurrency "$C" --sockets 8 --duration "$D" --warmup 3 "$@")
+      --concurrency "$C" --sockets 8 --duration "$D" --warmup 0 "$@")
+  t1=$(ticks "$svc")
   local rps p50 p99 lost ok expected
   rps=$(grep -o '([0-9]*/s)' <<<"$r" | tr -dc 0-9)
   p50=$(grep -o 'p50=[0-9.]*' <<<"$r" | cut -d= -f2)
@@ -57,8 +67,9 @@ run() { # server config scenario host port kind [args]
   expected=$([ "$kind" = acct ] && echo acct || echo accept)
   ok=$(grep -o "$expected=[0-9]*" <<<"$r" | cut -d= -f2)
   local answered; answered=$(grep -o 'answered=[0-9]*' <<<"$r" | cut -d= -f2)
-  printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$server" "$config" "$scenario" "$rps" "$p50" "$p99" \
-    "$lost" "$((answered - ok))" | tee -a "$out"
+  local cpu; cpu=$(awk -v d=$((t1 - t0)) -v n="$answered" 'BEGIN { printf "%.1f", d * 10000 / n }')
+  printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' "$server" "$config" "$scenario" "$rps" "$cpu" "$p50" \
+    "$p99" "$lost" "$((answered - ok))" | tee -a "$out"
 }
 
 wait_fr() { for _ in $(seq 30); do dc logs freeradius 2>&1 | grep -q "Ready to process requests" && return; sleep 1; done
