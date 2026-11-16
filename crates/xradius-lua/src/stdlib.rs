@@ -16,6 +16,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "presets.netbox_mab",
         include_str!("../lua/presets/netbox_mab.lua"),
     ),
+    (
+        "presets.static_mab",
+        include_str!("../lua/presets/static_mab.lua"),
+    ),
 ];
 
 fn builtin(name: &str) -> Option<&'static str> {
@@ -51,6 +55,7 @@ pub(crate) fn install(lua: &Lua, path: &[PathBuf], config: &toml::Table) -> mlua
     crate::http::install(lua)?;
     crate::cache::install(lua)?;
     crate::metrics::install(lua)?;
+    crate::coa::install(lua)?;
 
     lua.set_named_registry_value(LOADED_KEY, lua.create_table()?)?;
     let dirs = path.to_vec();

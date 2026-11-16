@@ -439,3 +439,63 @@ fn bad_settings_are_refused() {
     std::fs::remove_file(env.dir.join("token")).unwrap();
     assert!(LuaPolicyFactory::from_config(&env.config("bad", nb, "")).is_err());
 }
+
+#[test]
+fn static_mab_from_table_and_csv() {
+    on_worker(|| async {
+        let env = Env::new("static");
+        std::fs::write(
+            env.dir.join("macs.csv"),
+            "# lab devices\naa:bb:cc:00:00:01, 120\nAA-BB-CC-00-00-02\naabb.cc00.0003;voice\n",
+        )
+        .unwrap();
+        let mut cfg = Config::parse(
+            r#"
+[[listener]]
+name = "auth"
+bind = "127.0.0.1:0"
+type = "auth"
+policy = "csv"
+[lua]
+state_dir = "state"
+[policy.csv]
+preset = "static-mab"
+macs_file = "macs.csv"
+[policy.inline]
+preset = "static-mab"
+macs = { "aa:bb:cc:00:00:01" = 130, "aa:bb:cc:00:00:02" = false }
+"#,
+        )
+        .unwrap();
+        cfg.base_dir = env.dir.clone();
+        let dict = Arc::new(Dictionary::embedded().unwrap());
+        let p = policy(&cfg);
+        let ask = |pol: &'static str, mac: &'static str| {
+            let p = p.clone();
+            let dict = dict.clone();
+            async move { p.handle(&mab(&dict, pol, mac)).await }
+        };
+        let o = ask("csv", "aa:bb:cc:00:00:01").await;
+        assert_eq!(vlan(&dict, &o).as_deref(), Some("120"), "{o:?}");
+        assert_eq!(
+            ask("csv", "aa:bb:cc:00:00:02").await,
+            Outcome::Accept(Vec::new())
+        );
+        assert_eq!(
+            vlan(&dict, &ask("csv", "aa:bb:cc:00:00:03").await).as_deref(),
+            Some("voice")
+        );
+        assert_eq!(
+            ask("csv", "aa:bb:cc:00:00:04").await,
+            Outcome::Reject(Vec::new())
+        );
+        assert_eq!(
+            vlan(&dict, &ask("inline", "aa:bb:cc:00:00:01").await).as_deref(),
+            Some("130")
+        );
+        assert_eq!(
+            ask("inline", "aa:bb:cc:00:00:02").await,
+            Outcome::Reject(Vec::new())
+        );
+    });
+}

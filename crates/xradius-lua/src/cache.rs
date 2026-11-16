@@ -119,6 +119,26 @@ pub fn flush_caches() {
     }
 }
 
+/// Drops `key` from every cache (or only from caches whose name starts with
+/// `prefix`), so the next lookup goes to the source. Returns how many entries went.
+pub fn invalidate(key: &str, prefix: Option<&str>) -> usize {
+    let caches: Vec<(String, Arc<Shared>)> = lock(registry())
+        .iter()
+        .map(|(n, c)| (n.clone(), c.clone()))
+        .collect();
+    let mut n = 0;
+    for (name, c) in caches {
+        if prefix.is_some_and(|p| !name.starts_with(p)) {
+            continue;
+        }
+        if c.store.contains_key(key) {
+            c.store.invalidate(key);
+            n += 1;
+        }
+    }
+    n
+}
+
 fn start_flusher() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
