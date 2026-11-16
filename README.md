@@ -51,6 +51,15 @@ radippool). `isp-pppoe` and `isp-ipoe-opt82` turn a subscriber from SQL or REST 
 attributes for the BNG in `nas_type` (mikrotik, juniper, cisco, nokia, huawei, accel-ppp).
 Databases are defined as `[pg.<name>]` with `dsn_file`.
 
+Enterprise Wi-Fi and wired 802.1X: `[eap]` with `methods` and a certificate enables
+EAP-TLS, PEAP-MSCHAPv2 and TTLS; phase 2 runs the same policy with listener
+`eap-inner`, so users can come from static tables, SQL, `ldap` or `ntlm_auth`.
+
+Proxying and roaming: define upstreams as `[proxy.pool.<name>]` (UDP or
+`transport = "radsec"`) and route with `preset = "proxy-realm"` or `proxy.send` in Lua.
+A listener with `type = "radsec"` and a `tls` block accepts RADIUS over TLS. See
+[lab/config-edge/xradius.toml](lab/config-edge/xradius.toml).
+
 Metrics: set `[observability] metrics_bind` for a Prometheus `/metrics` endpoint.
 
 Registration flow: when a portal has linked an unknown MAC in NetBox, it calls
@@ -67,8 +76,10 @@ for a complete example.
 |---|---|
 | `xradius-proto` | packet codec, dictionary, crypto; no I/O |
 | `xradius-core` | listeners, clients, workers, policy pipeline |
+| `xradius-eap` | EAP server: MD5, TLS, PEAP, TTLS; no I/O |
 | `xradius-lua` | Lua policy engine and stdlib |
 | `xradiusd` | the server binary and CLI |
+| `radbench` | load generator for `bench/` |
 
 ## Development
 
