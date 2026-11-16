@@ -14,6 +14,7 @@ hmac.workspace = true
 md-5.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
+rustc-hash = "2"
 
 [dev-dependencies]
 rand.workspace = true

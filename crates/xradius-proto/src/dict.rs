@@ -103,8 +103,9 @@ struct ValueMap {
 pub struct Dictionary {
     attrs: Vec<AttrDef>,
     by_name: HashMap<String, usize>,
-    /// Exact-case names, so the common lookup needs no lowercase copy.
-    by_exact: HashMap<String, usize>,
+    /// Exact-case names, so the common lookup needs no lowercase copy. FxHash: short
+    /// keys from configuration and policies, looked up on every attribute access.
+    by_exact: rustc_hash::FxHashMap<String, usize>,
     by_id: HashMap<AttrId, usize>,
     values: HashMap<AttrId, ValueMap>,
     vendors: Vec<VendorDef>,
