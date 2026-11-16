@@ -1,0 +1,31 @@
+# Interop lab: `lab/run.sh` builds, runs the radclient suite and tears down.
+name: xradius-lab
+
+networks:
+  lab:
+    ipam:
+      config:
+        - subnet: 10.213.77.0/24
+
+services:
+  netbox:
+    image: python:3.13-alpine
+    command: ["python3", "-I", "/lab/fake-netbox.py", "8000"]
+    volumes: ["./:/lab:ro"]
+    networks: { lab: { ipv4_address: 10.213.77.10 } }
+
+  xradiusd:
+    build: { context: .., dockerfile: lab/Dockerfile }
+    volumes:
+      - ./config:/etc/xradius:ro
+    tmpfs: ["/var/lib/xradius"]
+    networks: { lab: { ipv4_address: 10.213.77.20 } }
+    depends_on: [netbox]
+
+  nas:
+    build: { context: ., dockerfile: Dockerfile.nas }
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./:/lab
+    cap_add: [NET_ADMIN, NET_RAW]
+    networks: { lab: { ipv4_address: 10.213.77.30 } }

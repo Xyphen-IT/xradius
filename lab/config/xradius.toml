@@ -1,0 +1,46 @@
+# Lab configuration (lab/compose.yml). Secrets here are lab-only.
+
+[server]
+workers = 2
+freeradius_dictionary = "auto"
+
+[[listener]]
+name = "auth"
+bind = "0.0.0.0:1812"
+type = "auth"
+policy = "mab"
+
+[[listener]]
+name = "acct"
+bind = "0.0.0.0:1813"
+type = "acct"
+policy = "mab"
+
+[[listener]]
+name = "static-auth"
+bind = "0.0.0.0:1814"
+type = "auth"
+policy = "static"
+
+[[client]]
+name = "lab-nas"
+networks = ["10.213.77.30/32"]
+secret_file = "secrets/switches"
+require_message_authenticator = "auto"
+nas_type = "huawei"
+
+[policy.mab]
+preset = "netbox-mab"
+url = "http://10.213.77.10:8000"
+token_file = "secrets/netbox"
+
+[policy.static]
+preset = "static-mab"
+macs = { "aa:bb:cc:00:00:01" = 300, "aa:bb:cc:00:00:02" = false }
+
+[control]
+bind = "0.0.0.0:9813"
+token_file = "secrets/control"
+
+[observability]
+metrics_bind = "0.0.0.0:9812"
