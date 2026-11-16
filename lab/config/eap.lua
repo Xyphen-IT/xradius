@@ -10,15 +10,20 @@ local users = { alice = { password = "wonderland", vlan = 100 },
 local dir = ldap.client { url = "ldap://10.213.77.50", base = "ou=people,dc=lab,dc=local",
                           bind_dn = "cn=radius,dc=lab,dc=local", bind_password = "lab-radius-bind" }
 
+-- Proxied requests may carry a realm (lab/config-edge); users are looked up without it.
+local function user_name(req)
+  return ((req.request["User-Name"] or ""):gsub("@.*$", ""))
+end
+
 local function authorize(req)
-  local u = users[req.request["User-Name"] or ""]
+  local u = users[user_name(req)]
   if req.listener ~= "eap-inner" then
     -- EAP-MD5 needs the outer user's password; the TLS methods do not.
     if u then req.control.cleartext_password = u.password end
     return "ok"
   end
   if not u then
-    local entry, err = dir:find("(uid=" .. ldap.escape(req.request["User-Name"] or "") .. ")", { "employeeType" })
+    local entry, err = dir:find("(uid=" .. ldap.escape(user_name(req)) .. ")", { "employeeType" })
     if err then req.log:error("LDAP: " .. tostring(err)) return "fail" end
     if not entry then return "notfound" end
     req.vars.dn = entry.dn

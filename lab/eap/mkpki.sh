@@ -30,7 +30,9 @@ X
 q() { "$@" >/dev/null 2>&1; }
 q openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 -subj "/CN=xradius lab CA"
 for n in server client revoked; do
-  q openssl req -newkey rsa:2048 -nodes -keyout $n.key -out $n.csr -subj "/CN=$n.lab"
+  # RadSec peers verify the server by its subjectAltName.
+  san=$([ $n = server ] && echo "-addext subjectAltName=DNS:server.lab" || true)
+  q openssl req -newkey rsa:2048 -nodes -keyout $n.key -out $n.csr -subj "/CN=$n.lab" $san
   ext=$([ $n = server ] && echo server || echo client)
   q openssl ca -batch -config ca.cnf -extensions $ext -in $n.csr -out $n.pem
 done

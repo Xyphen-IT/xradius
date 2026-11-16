@@ -1,0 +1,69 @@
+# Edge proxy of the lab: routes by realm to xradiusd (UDP and RadSec), to radsecproxy
+# in the nas container, and copies accounting to the SQL listener.
+
+[server]
+workers = 2
+freeradius_dictionary = "auto"
+
+[[listener]]
+name = "auth"
+bind = "0.0.0.0:1812"
+type = "auth"
+policy = "roaming"
+
+[[listener]]
+name = "acct"
+bind = "0.0.0.0:1813"
+type = "acct"
+policy = "roaming"
+
+[[client]]
+name = "lab-nas"
+networks = ["10.213.77.30/32"]
+secret_file = "/lab-config/secrets/switches"
+
+[policy.roaming]
+preset = "proxy-realm"
+
+[policy.roaming.realms."example.net"]
+pool = "core"
+accounting_copy = ["archive"]
+
+[policy.roaming.realms."tls.example.net"]
+pool = "core-tls"
+strip = true
+
+[policy.roaming.realms."rsp.example.net"]
+pool = "radsecproxy"
+
+# The first server does not exist: requests fail over until it is marked dead.
+[proxy.pool.core]
+timeout_ms = 400
+retries = 0
+[[proxy.pool.core.server]]
+address = "10.213.77.99:1812"
+secret = "nobody-answers"
+[[proxy.pool.core.server]]
+address = "10.213.77.20:1830"
+acct_address = "10.213.77.20:1813"
+secret_file = "/lab-config/secrets/switches"
+
+[proxy.pool.core-tls]
+[[proxy.pool.core-tls.server]]
+address = "10.213.77.20:2083"
+transport = "radsec"
+secret_file = "/lab-config/secrets/switches"
+tls = { cert_file = "/lab-config/pki/client.pem", key_file = "/lab-config/pki/client.key", ca_file = "/lab-config/pki/ca.pem", server_name = "server.lab" }
+
+[proxy.pool.archive]
+[[proxy.pool.archive.server]]
+address = "10.213.77.20:1820"
+acct_address = "10.213.77.20:1821"
+secret_file = "/lab-config/secrets/switches"
+
+# radsecproxy (lab/proxy/radsecproxy.conf) as a third-party RadSec server.
+[proxy.pool.radsecproxy]
+[[proxy.pool.radsecproxy.server]]
+address = "10.213.77.30:2083"
+transport = "radsec"
+tls = { cert_file = "/lab-config/pki/client.pem", key_file = "/lab-config/pki/client.key", ca_file = "/lab-config/pki/ca.pem", server_name = "server.lab" }

@@ -48,6 +48,15 @@ services:
       netbox: { condition: service_started }
       postgres: { condition: service_healthy }
 
+  # Proxy in front of xradiusd (lab/config-edge, preset proxy-realm).
+  edge:
+    build: { context: .., dockerfile: lab/Dockerfile }
+    volumes:
+      - ./config-edge:/etc/xradius:ro
+      - ./config:/lab-config:ro
+    networks: { lab: { ipv4_address: 10.213.77.21 } }
+    depends_on: [xradiusd]
+
   nas:
     <<: *nas
     networks: { lab: { ipv4_address: 10.213.77.30 } }
