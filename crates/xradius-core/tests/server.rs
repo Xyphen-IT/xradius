@@ -10,7 +10,11 @@ use xradius_core::{ClientTable, Config, FnPolicy, Outcome, PolicyFactory, Server
 use xradius_proto::{Code, Dictionary, Value};
 
 fn config(extra_client: &str) -> Config {
-    Config::parse(&format!(
+    Config::parse(&config_text(extra_client)).unwrap()
+}
+
+fn config_text(extra_client: &str) -> String {
+    format!(
         r#"
 [server]
 workers = 2
@@ -43,8 +47,7 @@ reply = {{ "Tunnel-Type:1" = "VLAN", "Tunnel-Medium-Type:1" = "IEEE-802", "Tunne
 name = "alice"
 password = "wonderland"
 "#
-    ))
-    .unwrap()
+    )
 }
 
 async fn start_with(
@@ -280,5 +283,51 @@ async fn fn_policy_and_proxy_state_echo() {
     let (p, _) = c.check_reply(&r, &auth);
     assert_eq!(p.code, Code::ACCESS_REJECT);
     assert_eq!(p.find(33).unwrap().value, vec![1, 2]);
+    h.shutdown().await;
+}
+
+/// Asks a policy that echoes its own name in Reply-Message.
+async fn policy_for(h: &ServerHandle, c: &TestClient, id: u8, eap: bool) -> Value {
+    let mut attrs = vec![("User-Name", "aabbccddeeff")];
+    if eap {
+        attrs.push(("EAP-Message", "0x0201000a01616c696365"));
+    }
+    let (wire, auth) = c.build(Code::ACCESS_REQUEST, id, &attrs, true);
+    let r = c.exchange(h.addr("auth").unwrap(), &wire).await.unwrap();
+    let (_, avps) = c.check_reply(&r, &auth);
+    let rm = c.dict.attr("Reply-Message").unwrap().id;
+    avps.into_iter().find(|a| a.id == rm).unwrap().value
+}
+
+/// EAP-carrying Access-Requests go to eap_policy (the client's over the listener's);
+/// everything else stays on policy.
+#[tokio::test(flavor = "multi_thread")]
+async fn eap_policy_dispatch() {
+    let text = config_text("eap_policy = \"client-eap\"").replacen(
+        "policy = \"mab\"",
+        "policy = \"mab\"\neap_policy = \"eap\"",
+        1,
+    ) + "[policy.eap]\npreset = \"static\"\n[policy.client-eap]\npreset = \"static\"\n";
+    let echo = || {
+        Arc::new(FnPolicy(|req: &xradius_core::Request| {
+            let id = req.dict.attr("Reply-Message").unwrap().id;
+            let msg = xradius_proto::Avp::new(id, Value::Bytes(req.policy.as_bytes().to_vec()));
+            Outcome::Reject(vec![msg])
+        }))
+    };
+    let name = |s: &str| Value::Bytes(s.as_bytes().to_vec());
+
+    let cfg = Config::parse(&text).unwrap();
+    let (h, dict) = start_with(&cfg, echo()).await;
+    let c = TestClient::new(dict).await;
+    assert_eq!(policy_for(&h, &c, 1, true).await, name("client-eap"));
+    assert_eq!(policy_for(&h, &c, 2, false).await, name("mab"));
+    h.shutdown().await;
+
+    let cfg = Config::parse(&text.replace("eap_policy = \"client-eap\"", "")).unwrap();
+    let (h, dict) = start_with(&cfg, echo()).await;
+    let c = TestClient::new(dict).await;
+    assert_eq!(policy_for(&h, &c, 3, true).await, name("eap"));
+    assert_eq!(policy_for(&h, &c, 4, false).await, name("mab"));
     h.shutdown().await;
 }

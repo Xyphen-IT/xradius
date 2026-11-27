@@ -11,7 +11,7 @@ run() { # name, expect (SUCCESS|FAILURE), network block lines...
   { echo "network={"; echo "  key_mgmt=IEEE8021X"; printf '  %s\n' "$@"; echo "}"; } > "$T/c.conf"
   # -n: methods without keying material (MD5) produce no MPPE keys to compare.
   local nokeys=""; grep -q "eap=MD5" "$T/c.conf" && nokeys="-n"
-  local out; out=$(eapol_test -c "$T/c.conf" -a 10.213.77.20 -p 1830 -s "$SECRET" -r0 -t 10 $nokeys 2>&1)
+  local out; out=$(eapol_test -c "$T/c.conf" -a 10.213.77.20 -p "${PORT:-1830}" -s "$SECRET" -r0 -t 10 $nokeys 2>&1)
   local got; got=$(tail -1 <<<"$out")
   local ok=1
   [ "$got" = "$expect" ] || ok=0
@@ -44,6 +44,10 @@ run "TTLS-PAP wrong password" FAILURE 'eap=TTLS' 'identity="bob"' 'anonymous_ide
   'password="nope"' 'phase2="auth=PAP"' "ca_cert=\"$PKI/ca.pem\""
 VLAN=1 run "TTLS-MSCHAPv2" SUCCESS 'eap=TTLS' 'identity="alice"' 'anonymous_identity="anonymous"' \
   'password="wonderland"' 'phase2="auth=MSCHAPV2"' "ca_cert=\"$PKI/ca.pem\""
+# The MAB listener hands EAP to the eap policy (eap_policy), as a switch port doing
+# both 802.1X and MAB needs.
+PORT=1812 VLAN=1 run "PEAP-MSCHAPv2 on the MAB listener" SUCCESS 'eap=PEAP' 'identity="alice"' \
+  'anonymous_identity="anonymous"' 'password="wonderland"' 'phase2="auth=MSCHAPV2"' "ca_cert=\"$PKI/ca.pem\""
 run "EAP-TLS" SUCCESS 'eap=TLS' 'identity="client.lab"' "ca_cert=\"$PKI/ca.pem\"" \
   "client_cert=\"$PKI/client.pem\"" "private_key=\"$PKI/client.key\""
 run "EAP-TLS revoked certificate (CRL)" FAILURE 'eap=TLS' 'identity="revoked.lab"' "ca_cert=\"$PKI/ca.pem\"" \

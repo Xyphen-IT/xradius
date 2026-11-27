@@ -39,6 +39,7 @@ pub struct NetBoxSource {
     #[serde(default)]
     pub require_message_authenticator: RequireMa,
     pub policy: Option<String>,
+    pub eap_policy: Option<String>,
     pub rate_limit_pps: Option<u32>,
     pub coa_port: Option<u16>,
     #[serde(default = "default_refresh")]
@@ -168,7 +169,10 @@ impl NetBoxSource {
             let resp = req.send().await.context("NetBox request")?;
             let status = resp.status();
             if !status.is_success() {
-                bail!("NetBox answered {status} for /api/dcim/devices/");
+                // NetBox explains a 400 in the body, e.g. a tag slug that does not exist.
+                let body = resp.text().await.unwrap_or_default();
+                let body: String = body.chars().take(300).collect();
+                bail!("NetBox answered {status} for /api/dcim/devices/: {body}");
             }
             let body = resp.bytes().await.context("NetBox response")?;
             let page: Json = serde_json::from_slice(&body).context("NetBox response")?;
@@ -242,6 +246,7 @@ impl NetBoxSource {
                     require_message_authenticator: self.require_message_authenticator,
                     nas_type: d.nas_type.clone(),
                     policy: self.policy.clone(),
+                    eap_policy: self.eap_policy.clone(),
                     rate_limit_pps: self.rate_limit_pps,
                     tags: d.tags.clone(),
                     coa_port: self.coa_port,

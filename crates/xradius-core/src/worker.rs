@@ -28,6 +28,7 @@ pub(crate) struct ListenerInfo {
     pub name: Arc<str>,
     pub kind: ListenerKind,
     pub policy: Arc<str>,
+    pub eap_policy: Option<Arc<str>>,
 }
 
 /// Where the reply to a job goes.
@@ -161,14 +162,23 @@ async fn handle_job(
         || packet.code == Code::STATUS_SERVER
         || packet.find(ATTR_EAP_MESSAGE).is_some();
     if !auth.is_acceptable(require_ma) {
-        if auth.message_authenticator == MessageAuthenticator::Absent
-            && auth.request_authenticator.unwrap_or(true)
-        {
+        let missing = auth.message_authenticator == MessageAuthenticator::Absent
+            && auth.request_authenticator.unwrap_or(true);
+        if missing {
             inc(&stats.dropped_missing_message_authenticator);
         } else {
             inc(&stats.dropped_bad_authenticator);
         }
-        tracing::debug!(client = %job.client.name, src = %job.src, "dropping request that failed authentication");
+        if job.client.should_warn_drop() {
+            let why = if missing {
+                "Message-Authenticator missing but required"
+            } else {
+                "authenticator does not verify: check the shared secret"
+            };
+            tracing::warn!(client = %job.client.name, src = %job.src, "dropping request: {why} (logged at most once a minute)");
+        } else {
+            tracing::debug!(client = %job.client.name, src = %job.src, "dropping request that failed authentication");
+        }
         return;
     }
     if is_access && auth.message_authenticator == MessageAuthenticator::Valid {
@@ -213,6 +223,24 @@ async fn handle_job(
     }
 }
 
+/// The client's policy over the listener's; an Access-Request with EAP-Message goes to
+/// the eap_policy when one is set, so 802.1X and MAB can share a port.
+fn select_policy(job: &Job, packet: &Packet) -> Arc<str> {
+    let (client, listener) = (&job.client, &job.listener);
+    if packet.code == Code::ACCESS_REQUEST && packet.find(ATTR_EAP_MESSAGE).is_some() {
+        if let Some(p) = &client.eap_policy {
+            return Arc::from(p.as_str());
+        }
+        if let Some(p) = &listener.eap_policy {
+            return p.clone();
+        }
+    }
+    client
+        .policy
+        .as_deref()
+        .map_or_else(|| listener.policy.clone(), Arc::from)
+}
+
 async fn run_policy(
     job: &Job,
     packet: &Packet,
@@ -231,11 +259,7 @@ async fn run_policy(
         authenticator: packet.authenticator,
         src: job.src,
         listener: job.listener.name.clone(),
-        policy: job
-            .client
-            .policy
-            .as_deref()
-            .map_or_else(|| job.listener.policy.clone(), Arc::from),
+        policy: select_policy(job, packet),
         client: job.client.clone(),
         dict: shared.dict.clone(),
         attributes: decode_attributes(&shared.dict, &packet.attributes, Some(ctx)),

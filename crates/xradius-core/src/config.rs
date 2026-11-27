@@ -231,6 +231,9 @@ pub struct ListenerConfig {
     #[serde(rename = "type")]
     pub kind: ListenerKind,
     pub policy: String,
+    /// Policy for Access-Requests that carry EAP-Message (802.1X), so MAB and 802.1X
+    /// from one switch port can share this listener.
+    pub eap_policy: Option<String>,
     /// Required for `type = "radsec"`.
     pub tls: Option<TlsFiles>,
 }
@@ -285,6 +288,8 @@ pub struct ClientConfig {
     pub nas_type: Option<String>,
     /// Overrides the listener's policy for this client.
     pub policy: Option<String>,
+    /// Overrides the listener's eap_policy for this client.
+    pub eap_policy: Option<String>,
     pub rate_limit_pps: Option<u32>,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -376,11 +381,10 @@ impl Config {
                     l.name
                 ));
             }
-            if !known(&l.policy) {
-                return bad(format!(
-                    "listener {} uses unknown policy {}",
-                    l.name, l.policy
-                ));
+            for p in std::iter::once(&l.policy).chain(&l.eap_policy) {
+                if !known(p) {
+                    return bad(format!("listener {} uses unknown policy {p}", l.name));
+                }
             }
         }
         for c in &self.clients {
@@ -393,10 +397,10 @@ impl Config {
             if c.networks.is_empty() {
                 return bad(format!("client {}: networks is empty", c.name));
             }
-            if let Some(p) = &c.policy
-                && !known(p)
-            {
-                return bad(format!("client {} uses unknown policy {p}", c.name));
+            for p in c.policy.iter().chain(&c.eap_policy) {
+                if !known(p) {
+                    return bad(format!("client {} uses unknown policy {p}", c.name));
+                }
             }
         }
         Ok(())
@@ -474,5 +478,12 @@ preset = "static"
     fn rejects_unknown_policy_and_fields() {
         assert!(Config::parse(&SAMPLE.replace("policy = \"mab\"", "policy = \"nope\"")).is_err());
         assert!(Config::parse(&SAMPLE.replace("nas_type", "nas_typo")).is_err());
+        let eap = SAMPLE.replacen(
+            "policy = \"mab\"",
+            "policy = \"mab\"\neap_policy = \"nope\"",
+            1,
+        );
+        assert!(Config::parse(&eap).is_err());
+        assert!(Config::parse(&eap.replace("\"nope\"", "\"mab\"")).is_ok());
     }
 }

@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use ipnet::IpNet;
@@ -17,8 +17,11 @@ pub struct Client {
     pub ma_policy: MaPolicy,
     /// Set once a valid Message-Authenticator was seen (for `MaPolicy::Auto`).
     ma_seen: AtomicBool,
+    /// Unix seconds of the last "dropped" warning, to log it at most once a minute.
+    drop_warned_at: AtomicU64,
     pub nas_type: Option<String>,
     pub policy: Option<String>,
+    pub eap_policy: Option<String>,
     pub rate_limit_pps: Option<u32>,
     pub tags: Vec<String>,
     /// Port for Disconnect/CoA requests (default 3799).
@@ -32,8 +35,10 @@ impl Client {
             secret,
             ma_policy,
             ma_seen: AtomicBool::new(false),
+            drop_warned_at: AtomicU64::new(0),
             nas_type: None,
             policy: None,
+            eap_policy: None,
             rate_limit_pps: None,
             tags: Vec::new(),
             coa_port: None,
@@ -63,6 +68,7 @@ impl Client {
         Ok(Self {
             nas_type: c.nas_type.clone(),
             policy: c.policy.clone(),
+            eap_policy: c.eap_policy.clone(),
             rate_limit_pps: c.rate_limit_pps,
             tags: c.tags.clone(),
             coa_port: c.coa_port,
@@ -81,6 +87,20 @@ impl Client {
             MaPolicy::Optional => false,
             MaPolicy::Auto => self.ma_seen.load(Ordering::Relaxed),
         }
+    }
+
+    /// True at most once a minute per client, so a misconfigured switch is visible in
+    /// the log without flooding it.
+    pub fn should_warn_drop(&self) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let last = self.drop_warned_at.load(Ordering::Relaxed);
+        now >= last + 60
+            && self
+                .drop_warned_at
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     pub fn note_message_authenticator(&self) {

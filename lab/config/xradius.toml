@@ -9,6 +9,7 @@ name = "auth"
 bind = "0.0.0.0:1812"
 type = "auth"
 policy = "mab"
+eap_policy = "eap"
 
 [[listener]]
 name = "acct"

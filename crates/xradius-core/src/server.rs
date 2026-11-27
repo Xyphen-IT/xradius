@@ -166,6 +166,7 @@ pub async fn start(
             name: Arc::from(l.name.as_str()),
             kind: l.kind,
             policy: Arc::from(l.policy.as_str()),
+            eap_policy: l.eap_policy.as_deref().map(Arc::from),
         });
         if l.kind == ListenerKind::Radsec {
             let bind_err = |source| StartError::Bind {
