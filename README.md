@@ -91,4 +91,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 Debian package (with [cargo-deb](https://github.com/kornelski/cargo-deb)):
 `cargo build --release && cargo deb -p xradiusd --no-build`.
 
-Developed by Xyphen IT B.V. Copyright © Innovation Harbor B.V. Licensed under MIT OR Apache-2.0.
+## License
+
+Copyright © Innovation Harbor B.V. Developed by Xyphen IT B.V.
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option. Unless you explicitly state otherwise, any
+contribution intentionally submitted for inclusion in xradius, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional terms or
+conditions.
