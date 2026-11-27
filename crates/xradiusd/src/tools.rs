@@ -158,12 +158,20 @@ pub fn test_auth(l: &Loaded, t: TestAuth) -> anyhow::Result<()> {
 pub fn snippet(nas: &str, server: &str, interface: &str) -> anyhow::Result<String> {
     Ok(match nas {
         "fs" => format!(
-            "! FS.com S3900 (verify in the lab: MAC format, PAP/EAP-MD5, Message-Authenticator)
-radius-server 1 host {server} key <secret>
-dot1x system-auth-ctrl
+            "! FS.com S3900-R (e.g. S3900-48T6S-R; interfaces g0/N). MAB follows the 802.1X
+! timeout (tx-period). VLAN assignment from RADIUS is not documented: verify in the lab.
+aaa authentication dot1x default group radius
+aaa accounting network default start-stop group radius
+radius-server host {server} auth-port 1812 acct-port 1813
+radius-server key <secret>
+dot1x enable
+dot1x mabformat 3
+dot1x timeout tx-period 5
 interface {interface}
+ switchport mode access
  dot1x port-control auto
- network-access mode mac-authentication
+ dot1x mab
+ dot1x accounting enable
 "
         ),
         "huawei" => format!(
