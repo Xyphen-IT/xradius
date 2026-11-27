@@ -295,6 +295,56 @@ fn known_macs_get_their_vlan_and_bad_ones_are_rejected() {
     });
 }
 
+/// Accepts are cached; rejects are not, so a fix in NetBox applies on the next attempt
+/// (e.g. replugging). `cache_rejects = true` restores negative caching.
+#[test]
+fn rejects_are_not_cached_unless_asked() {
+    on_worker(|| async {
+        let (nb, st) = netbox().await;
+        let env = Env::new("rejects");
+        let dict = Arc::new(Dictionary::embedded().unwrap());
+        let hits = || *st.hits.lock().unwrap();
+        let p = policy(&env.config("rejects", nb, ""));
+
+        let before = hits();
+        for _ in 0..2 {
+            let o = p.handle(&mab(&dict, "rejects", "aa:bb:cc:00:00:01")).await;
+            assert_eq!(vlan(&dict, &o).as_deref(), Some("120"), "{o:?}");
+        }
+        assert_eq!(
+            hits() - before,
+            3,
+            "accept: one lookup (MAC, interface, device)"
+        );
+
+        for mac in ["aa:bb:cc:00:00:99", "aa:bb:cc:00:00:03"] {
+            let before = hits();
+            for _ in 0..2 {
+                let o = p.handle(&mab(&dict, "rejects", mac)).await;
+                assert_eq!(o, Outcome::Reject(Vec::new()), "{mac}");
+            }
+            let per_try = if mac.ends_with("99") { 1 } else { 3 };
+            assert_eq!(
+                hits() - before,
+                2 * per_try,
+                "{mac}: NetBox asked on every try"
+            );
+        }
+
+        let p = policy(&env.config("cached", nb, "cache_rejects = true"));
+        let before = hits();
+        for _ in 0..2 {
+            let o = p.handle(&mab(&dict, "cached", "aa:bb:cc:00:00:98")).await;
+            assert_eq!(o, Outcome::Reject(Vec::new()));
+        }
+        assert_eq!(
+            hits() - before,
+            1,
+            "cache_rejects keeps the negative answer"
+        );
+    });
+}
+
 #[test]
 fn unknown_mac_is_reported_to_the_portal_once() {
     on_worker(|| async {

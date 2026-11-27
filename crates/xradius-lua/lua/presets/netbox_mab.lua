@@ -8,6 +8,8 @@
 -- Known MAC: accept, with the VLAN from the resolver (default: the untagged VLAN of
 -- the interface the MAC is assigned to), rendered for the switch's nas_type.
 -- Unknown MAC: reject; afterwards the MAC is recorded and optionally posted to a portal.
+-- Rejects are not cached (cache_rejects = false): a device that is fixed in NetBox is
+-- let in on its next attempt, such as replugging the cable. Accepts are cached (ttl).
 local radius = require("radius")
 local netbox = require("netbox")
 local nas = require("nas")
@@ -19,7 +21,7 @@ local SETTINGS = {
   status = true, vlan_source = true, vlan_map_by = true, vlan_map = true,
   on_unavailable = true, fallback_vlan = true, monitor = true, password = true,
   session_timeout = true, portal_webhook_url = true, portal_token = true,
-  portal_interval = true,
+  portal_interval = true, cache_rejects = true,
 }
 
 local function vlan_resolver(cfg)
@@ -70,9 +72,12 @@ return function(cfg, name)
   }
   local portal_interval = cfg.portal_interval or 600
 
+  local cache_rejects = cfg.cache_rejects == true
+
   local function decide(req, decision, result)
     req.vars.result = result
     decisions:inc({ policy = name, decision = decision })
+    if not result.accept and not cache_rejects then nb:forget(req.vars.mac) end
     if monitor and not result.accept then
       req.log:info("monitor mode: would reject " .. req.vars.mac .. ": " .. tostring(result.reason))
       req.vars.result = { accept = true, reason = "monitor mode" }

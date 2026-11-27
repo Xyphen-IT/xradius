@@ -165,6 +165,11 @@ function Client:lookup_mac(mac)
   return self.cache:fetch(mac, function(key) return self:load_mac(key) end)
 end
 
+--- Drops the cached answer for a MAC, so the next lookup asks NetBox again.
+function Client:forget(mac)
+  self.cache:delete(mac)
+end
+
 -- Resolvers: function(ctx) -> { accept, vlan, reason } or nil (no opinion).
 local R = {}
 M.resolve = R
