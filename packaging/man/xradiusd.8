@@ -1,0 +1,156 @@
+.TH XRADIUSD 8 2026-11-30 "xradius" "System Administration"
+.SH NAME
+xradiusd \- Lua-scriptable RADIUS server
+.SH SYNOPSIS
+.B xradiusd
+.RB [ \-c
+.IR file ]
+.RB [ \-\-state\-dir
+.IR dir ]
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B xradiusd
+is a RADIUS server for MAC authentication (MAB) and 802.1X.
+Policies are presets (for example NetBox-driven MAB) or Lua scripts.
+Switches are configured as static clients or loaded from NetBox.
+The configuration is described in
+.BR xradius.toml (5).
+.SH GLOBAL OPTIONS
+.TP
+.BR \-c ", " \-\-config " \fIfile\fR"
+Configuration file.
+Default:
+.IR /etc/xradius/xradius.toml .
+Relative paths in the file resolve against its directory.
+.TP
+.BI \-\-state\-dir " dir"
+Overrides
+.B server.state_dir
+(cache snapshots, last-known client lists), for example
+.I ./data
+for development.
+A relative path resolves against the working directory; the directory is created
+if missing.
+Also read from
+.BR XRADIUS_STATE_DIR .
+.TP
+.BR \-h ", " \-\-help
+Print help; with a command, help for that command.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH COMMANDS
+.TP
+.BR run " [" \-\-json ]
+Run the server in the foreground.
+.B \-\-json
+logs as JSON lines.
+.TP
+.B check
+Validate the configuration, load the dictionaries, compile every policy and sync
+the client sources once, then exit.
+Exits non-zero on any error.
+.TP
+.BR test " [" \fIfile\fR ...]
+Run Lua policy tests: the given files, or every
+.I *_test.lua
+in
+.BR lua.path .
+.TP
+.B test\-auth
+Send one Access-Request through a policy without a switch and print the result.
+.RS
+.TP
+.BI \-\-mac " mac"
+MAB request for this MAC.
+.TP
+.BI \-\-user " name" " \-\-password " password
+PAP request.
+.TP
+.BI \-\-client " name"
+Pretend to be this configured client (switch).
+.TP
+.BI \-\-nas\-type " type"
+NAS profile to render the reply for
+.RB ( fs ", " huawei ", " juniper ", ...)."
+.TP
+.BI \-\-policy " name"
+Policy to use; default: the client's, else the first auth listener's.
+.RE
+.TP
+.B snippet \-\-nas \fItype\fR [\-\-server \fIaddress\fR] [\-\-interface \fIname\fR]
+Print switch configuration for MAB against this server
+.RB ( fs ", " huawei " or " juniper ).
+.TP
+.B init \fR[\fB\-\-dir\fR \fIdir\fR] [\fB\-\-netbox\-url\fR \fIurl\fR] [\fB\-\-tag\fR \fItag\fR] [\fB\-\-force\fR]
+Write a starter configuration for NetBox MAB to
+.I dir
+(default
+.IR /etc/xradius ),
+asking for missing values.
+Existing files are kept unless
+.B \-\-force
+is given.
+.SH SIGNALS
+.TP
+.B SIGHUP
+Reload policies and clients.
+On error the running configuration is kept.
+Listener and dictionary changes need a restart.
+.TP
+.BR SIGTERM ", " SIGINT
+Stop.
+.SH ENVIRONMENT
+.TP
+.B XRADIUS_STATE_DIR
+Same as
+.BR \-\-state\-dir .
+.TP
+.B RUST_LOG
+Log filter, for example
+.B debug
+or
+.BR info,xradius::lua=debug .
+Default for
+.BR run :
+.BR info .
+.SH FILES
+.TP
+.I /etc/xradius/xradius.toml
+Configuration.
+.TP
+.I /etc/xradius/secrets/
+Shared secrets and API tokens, readable by group xradius only.
+.TP
+.I /etc/xradius/lua/
+Site Lua scripts, searched before the bundled ones.
+.TP
+.I /var/lib/xradius/
+State directory.
+.TP
+.I /usr/share/xradius/xradius.toml
+Annotated example configuration.
+.SH EXIT STATUS
+0 on success, 1 on an error (invalid configuration, failed tests, failed start).
+.SH EXAMPLES
+Validate, then try a MAC from NetBox as if switch
+.I sw1
+asked:
+.PP
+.nf
+.RS
+xradiusd check
+xradiusd test\-auth \-\-mac 00:11:22:33:44:55 \-\-client sw1
+.RE
+.fi
+.PP
+Development with state in the working directory:
+.PP
+.nf
+.RS
+xradiusd \-c xradius.toml \-\-state\-dir ./data run
+.RE
+.fi
+.SH SEE ALSO
+.BR xradius.toml (5)

@@ -1,0 +1,298 @@
+.TH XRADIUS.TOML 5 2026-11-30 "xradius" "File Formats"
+.SH NAME
+xradius.toml \- configuration of the xradius RADIUS server
+.SH DESCRIPTION
+.BR xradiusd (8)
+reads a TOML file, by default
+.IR /etc/xradius/xradius.toml .
+Relative paths resolve against the directory of the file.
+Unknown keys are errors.
+Secrets are never written inline in production: use the
+.B *_file
+keys, which name a file holding one value on one line.
+.PP
+.B xradiusd check
+validates the file;
+.I /usr/share/xradius/xradius.toml
+is an annotated example.
+.SH [server]
+.TP
+.BR workers " (integer)"
+Policy worker threads.
+Default: the number of CPUs.
+.TP
+.BR freeradius_dictionary " (string)"
+.B auto
+loads an installed FreeRADIUS dictionary (package freeradius-common) on top of the
+embedded set;
+.B off
+or the path of its main
+.I dictionary
+file also work.
+Default:
+.BR auto .
+.TP
+.BR dictionaries " (array of paths)"
+Extra dictionary files, loaded last.
+.TP
+.BR deadline_ms " (integer)"
+Time a policy may take before the request is dropped.
+Default: 3000.
+.TP
+.BR dedup_secs " (integer)"
+How long a reply is kept to answer retransmits.
+Default: 30.
+.TP
+.BR state_dir " (path)"
+Cache snapshots and last-known client lists.
+Default:
+.IR /var/lib/xradius .
+Overridden by
+.BR \-\-state\-dir .
+.TP
+.BR recv_buffer " (bytes)"
+Receive buffer per listener socket; Linux caps it at
+.BR net.core.rmem_max .
+Default: 4194304.
+.TP
+.BR worker_queue " (integer)"
+Maximum requests queued per worker.
+Default: 1024.
+.SH [[listener]]
+One table per socket.
+.TP
+.BR name ", " bind
+Name for logs and metrics; address and port, for example
+.BR 0.0.0.0:1812 .
+.TP
+.B type
+.BR auth ,
+.B acct
+or
+.B radsec
+(RADIUS over TLS, RFC 6614).
+.TP
+.B policy
+Policy for requests on this listener.
+.TP
+.B eap_policy
+Policy for Access-Requests carrying EAP-Message (802.1X), so MAB and 802.1X from one
+switch port can share a listener.
+.TP
+.B tls
+For
+.BR radsec :
+a table with
+.BR cert_file ", " key_file ", " ca_file
+(required: both ends authenticate) and
+.BR crl_files .
+.SH [[client]]
+A static client (switch, NAS).
+.TP
+.BR name ", " networks
+Name, and the source addresses or prefixes it sends from.
+.TP
+.B secret_file
+File holding the shared secret.
+.B secret
+(inline) is for development only.
+.TP
+.B require_message_authenticator
+.BR true ,
+.B false
+or
+.B auto
+(required once the client has sent a valid one).
+Requests failing the check are dropped and counted.
+.TP
+.B nas_type
+NAS profile for replies:
+.BR fs ", " huawei ", " juniper ,
+and others.
+.TP
+.BR policy ", " eap_policy
+Override the listener's policies for this client.
+.TP
+.B rate_limit_pps
+Requests per second accepted from this client.
+.TP
+.B tags
+Free-form labels, visible to policies.
+.TP
+.B coa_port
+Port for Disconnect and CoA requests.
+Default: 3799.
+.SH [[client_source]]
+Clients loaded at runtime.
+With
+.BR type " = " \(dqnetbox\(dq ,
+every NetBox device matching the filters is a client at its primary IP.
+.TP
+.BR url ", " token_file
+NetBox URL and a file with a read-only API token.
+.TP
+.BR tag ", " role ", " site
+Device filters (slugs); at least one is required.
+.TP
+.BR secret_file ", " secret_dir
+Shared secret for every device; optionally a directory with a file per device name
+that overrides it.
+.TP
+.B nas_type_map
+Platform or manufacturer slug to
+.BR nas_type ,
+for example
+.BR "{ fs = \(dqfs\(dq, juniper = \(dqjuniper\(dq }" .
+.B nas_type
+sets one profile for all devices.
+.TP
+.B refresh_secs
+How often the device list is fetched.
+Default: 300.
+The last list is kept in
+.B state_dir
+and used when NetBox is unreachable at start.
+.TP
+.BR ca_file ", " tls_verify
+CA for the NetBox certificate; certificate checking (default: on).
+.TP
+.B name
+Name in logs and for the saved list.
+Default:
+.BR netbox .
+.PP
+.BR require_message_authenticator ", " policy ", " eap_policy ", "
+.BR rate_limit_pps " and " coa_port
+apply to every device of the source, as in
+.BR [[client]] .
+.SH [policy.\fIname\fP]
+A policy, referred to by name from listeners and clients.
+.B preset
+selects the implementation; the other keys belong to the preset:
+.TP
+.B netbox\-mab
+MAC authentication against NetBox: accept a known MAC and return the VLAN of its
+interface.
+Keys:
+.BR url ", " token_file ", " status ", " vlan_source ", " vlan_map_by ", "
+.BR vlan_map ", " session_timeout ", " monitor ", " on_unavailable ", "
+.BR fallback_vlan ", " ttl ", " negative_ttl ", " stale_ttl ", "
+.BR cache_rejects ", " portal_webhook_url ", " portal_token_file ", " extend .
+With
+.BR monitor " = " true
+everything is accepted and the log shows what would be rejected.
+.TP
+.B static\-mab
+MAC authentication from a list in the configuration
+.RB ( macs )
+or a file
+.RB ( macs_file ).
+.TP
+.B static
+Users and replies from the configuration; for tests and labs.
+.TP
+.B lua
+A Lua script:
+.BR script " = " \fIpath\fR .
+.TP
+.BR freeradius\-sql ", " isp\-pppoe ", " isp\-ipoe\-opt82 ", " proxy\-realm
+Further presets; their keys are documented at the top of each preset in the source.
+.PP
+The presets are built into the binary; a file
+.I presets/<name>.lua
+in
+.B lua.path
+adds a preset.
+.SH [eap]
+EAP for 802.1X.
+.TP
+.B methods
+Default:
+.BR "[\(dqpeap\(dq, \(dqttls\(dq, \(dqtls\(dq, \(dqmd5\(dq]" .
+.TP
+.BR cert_file ", " key_file ", " ca_file ", " crl_files
+Server certificate and key; CA and CRLs for client certificates (EAP-TLS).
+.TP
+.B fragment_size
+Default: 1024.
+.TP
+.B inner_policy
+Policy for PEAP and TTLS inner identities; default: the policy handling the request.
+.SH [lua]
+.TP
+.B path
+Directories searched by
+.B require
+and for policy scripts.
+Default:
+.BR "[\(dq/etc/xradius/lua\(dq, \(dq/usr/share/xradius/lua\(dq]" .
+.TP
+.B memory_limit_mb
+Per Lua state.
+Default: 256.
+.TP
+.B config
+Table exposed read-only to Lua as
+.BR config .
+.TP
+.B state_dir
+Persistent caches; default:
+.BR server.state_dir .
+.SH [pg.\fIname\fP]
+A PostgreSQL pool for Lua policies and the
+.B freeradius\-sql
+preset.
+.SH [proxy.pool.\fIname\fP]
+Upstream RADIUS servers for proxying.
+.TP
+.BR timeout_ms ", " retries ", " status_interval_secs
+Wait per try (default 1000), extra tries over UDP (default 2), Status-Server probe
+interval (default 10; 0 turns it off).
+.TP
+.B [[proxy.pool.\fIname\fP.server]]
+.BR address ,
+.B acct_address
+(default: port + 1),
+.BR secret_file ,
+.B transport
+.RB ( udp " or " radsec )
+and
+.B tls
+(as for listeners, plus
+.BR server_name ).
+.SH [observability]
+.TP
+.B metrics_bind
+Address for the Prometheus
+.B /metrics
+endpoint, for example
+.BR 127.0.0.1:9812 .
+Off when unset.
+.SH [control]
+HTTP control API for portals and operators; off when absent.
+.TP
+.BR bind ", " token_file
+Address, and a file with the bearer token (at least 16 characters).
+.SH EXAMPLE
+.nf
+[[listener]]
+name = "auth"
+bind = "0.0.0.0:1812"
+type = "auth"
+policy = "mab"
+
+[[client_source]]
+type = "netbox"
+url = "https://netbox.example.net"
+token_file = "secrets/netbox"
+tag = "xradius"
+secret_file = "secrets/switches"
+nas_type_map = { fs = "fs", juniper = "juniper" }
+
+[policy.mab]
+preset = "netbox\-mab"
+url = "https://netbox.example.net"
+token_file = "secrets/netbox"
+.fi
+.SH SEE ALSO
+.BR xradiusd (8)

@@ -88,8 +88,13 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+Run against a local configuration with state in `./data` instead of `/var/lib/xradius`:
+`xradiusd -c xradius.toml --state-dir ./data run` (or `XRADIUS_STATE_DIR=./data`).
+
 Debian package (with [cargo-deb](https://github.com/kornelski/cargo-deb)):
-`cargo build --release && cargo deb -p xradiusd --no-build`.
+`cargo build --release && cargo deb -p xradiusd --no-build`. The package installs the
+binary, a systemd unit, the man pages `xradiusd(8)` and `xradius.toml(5)`, and an
+annotated example configuration in `/usr/share/xradius/xradius.toml`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions and
 [SECURITY.md](SECURITY.md) for reporting vulnerabilities.

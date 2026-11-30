@@ -27,6 +27,9 @@ struct Cli {
         default_value = "/etc/xradius/xradius.toml"
     )]
     config: PathBuf,
+    /// Overrides server.state_dir, e.g. ./data for development.
+    #[arg(long, global = true, env = "XRADIUS_STATE_DIR")]
+    state_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -98,8 +101,14 @@ pub(crate) struct Loaded {
     lua: LuaPolicyFactory,
 }
 
+/// `--state-dir`, set once at startup; reloads keep it.
+static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn load(path: &Path) -> anyhow::Result<Loaded> {
-    let cfg = Config::load(path)?;
+    let mut cfg = Config::load(path)?;
+    if let Some(dir) = STATE_DIR.get() {
+        cfg.server.state_dir = dir.clone();
+    }
     let (dict, report) = xradius_core::dictionary::load(&cfg.server)?;
     let clients = ClientManager::new(&cfg)?;
     xradius_core::proxy::validate(&cfg.proxy).map_err(anyhow::Error::msg)?;
@@ -140,6 +149,12 @@ fn load(path: &Path) -> anyhow::Result<Loaded> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Some(dir) = &cli.state_dir {
+        // Relative to the working directory, unlike paths in the configuration.
+        let dir = std::path::absolute(dir)?;
+        std::fs::create_dir_all(&dir)?;
+        STATE_DIR.set(dir).ok();
+    }
     match cli.command {
         Command::Check => {
             let l = load(&cli.config)?;

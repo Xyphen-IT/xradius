@@ -44,7 +44,9 @@ extended-description = "RADIUS server for MAC authentication and 802.1X, with po
 maintainer-scripts = "../../packaging/debian/"
 assets = [
     ["target/release/xradiusd", "usr/bin/", "755"],
-    ["../../packaging/xradius.toml", "usr/share/doc/xradius/examples/", "644"],
+    ["../../packaging/xradius.toml", "usr/share/xradius/", "644"],
+    ["../../packaging/man/xradiusd.8", "usr/share/man/man8/", "644"],
+    ["../../packaging/man/xradius.toml.5", "usr/share/man/man5/", "644"],
     ["../../README.md", "usr/share/doc/xradius/", "644"],
 ]
 systemd-units = { unit-name = "xradiusd", unit-scripts = "../../packaging/", enable = true, start = false }
