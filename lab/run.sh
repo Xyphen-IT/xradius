@@ -4,6 +4,8 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out && rm -f out/*
+# tshark writes the capture as an unprivileged user inside its container.
+chmod 0777 out
 dc() { docker compose -f compose.yml "$@"; }
 trap 'dc logs xradiusd > out/xradiusd.log 2>&1; dc logs edge > out/edge.log 2>&1; dc logs netbox > out/netbox.log 2>&1; dc logs postgres > out/postgres.log 2>&1; dc logs capture > out/capture.log 2>&1; dc down -v -t 1 >/dev/null 2>&1' EXIT
 
