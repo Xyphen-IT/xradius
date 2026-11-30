@@ -4,7 +4,7 @@ A RADIUS server in Rust whose policy is scriptable in Lua, with async Lua librar
 for HTTP and caching, and ready-made presets (for example NetBox-driven MAC
 authentication) for plug-and-play deployments.
 
-Status: early development; not yet verified against real switches.
+Verified against multiple switches, Juniper EX4300, Huawei S6730, FS.com S3900
 
 ## Quick start: MAC authentication from NetBox
 
