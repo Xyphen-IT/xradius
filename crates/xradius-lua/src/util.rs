@@ -176,7 +176,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
                 .collect::<Option<Vec<u8>>>();
             match bytes {
-                Some(b) if s.len() % 2 == 0 => Ok(LuaValue::String(lua.create_string(b)?)),
+                Some(b) if s.len().is_multiple_of(2) => Ok(LuaValue::String(lua.create_string(b)?)),
                 _ => Ok(LuaValue::Nil),
             }
         })?,

@@ -168,7 +168,7 @@ pub mod user_password {
 
     /// Returns `None` if the ciphertext length is not a multiple of 16 in 16..=128.
     pub fn decrypt(cipher: &[u8], secret: &[u8], authenticator: &[u8; 16]) -> Option<Vec<u8>> {
-        if cipher.is_empty() || cipher.len() % 16 != 0 || cipher.len() > 128 {
+        if cipher.is_empty() || !cipher.len().is_multiple_of(16) || cipher.len() > 128 {
             return None;
         }
         let mut out = Vec::with_capacity(cipher.len());
