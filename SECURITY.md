@@ -5,8 +5,7 @@
 Please do not report security problems in public issues. Use GitHub's
 [private vulnerability reporting](../../security/advisories/new) ("Report a
 vulnerability" on the Security tab), or mail
-[consultancy@xyphen-it.nl](mailto:consultancy@xyphen-it.nl) with "xradius security" in
-the subject.
+[security@xyphen-it.nl](mailto:security@xyphen-it.nl).
 
 Include the affected version, a description, and steps or packets to reproduce. We
 aim to acknowledge a report within three working days and to agree a disclosure date
