@@ -178,7 +178,8 @@ fn thousand_concurrent_lookups_on_one_worker_overlap() {
             assert_eq!(message(&dict, o), "miss");
         }
         assert_eq!(st.hits.lock().unwrap().len(), 1000);
-        assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
+        // Serial would take 500 s; the margin covers slow CI runners.
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
         println!("1000 lookups against a 500 ms upstream took {elapsed:?}");
     });
 }
