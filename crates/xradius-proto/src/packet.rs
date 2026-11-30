@@ -174,11 +174,11 @@ mod tests {
 
     #[test]
     fn never_panics_on_random_input() {
-        use rand::{Rng, SeedableRng};
+        use rand::{RngExt, SeedableRng};
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
         for _ in 0..20_000 {
-            let n = rng.gen_range(0..64);
-            let mut buf: Vec<u8> = (0..n).map(|_| rng.r#gen()).collect();
+            let n = rng.random_range(0..64);
+            let mut buf: Vec<u8> = (0..n).map(|_| rng.random()).collect();
             if buf.len() >= 4 {
                 buf[2] = 0;
                 buf[3] = (n as u8).max(20);

@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::sync::OnceLock;
 
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use ipnet::IpNet;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use sha2::{Digest, Sha256};
