@@ -16,7 +16,7 @@ jobs:
       # Enables the SQL preset tests (crates/xradius-lua/tests/sql.rs).
       XRADIUS_TEST_PG: host=localhost user=postgres password=ci dbname=radius
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -27,7 +27,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans sources
@@ -35,7 +35,7 @@ jobs:
     # radclient (FreeRADIUS 3.2) interop suite in Docker, checked with Wireshark.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./lab/run.sh
       - if: always()
         uses: actions/upload-artifact@v7
