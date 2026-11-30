@@ -4,7 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use mlua::{Lua, Table};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;

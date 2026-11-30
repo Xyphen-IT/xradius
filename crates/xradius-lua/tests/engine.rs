@@ -616,7 +616,7 @@ async fn mschapv2_without_eap() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn password_then_totp_over_access_challenge() {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let totp = |t: u64| {
         let mut m = Hmac::<sha1::Sha1>::new_from_slice(b"12345678901234567890").unwrap();
         m.update(&(t / 30).to_be_bytes());

@@ -31,7 +31,7 @@ testing = []
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 xradius-core = { path = ".", features = ["testing"] }
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [lints]
 workspace = true

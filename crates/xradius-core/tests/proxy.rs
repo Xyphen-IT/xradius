@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
 use xradius_core::static_policy::StaticPolicyFactory;
 use xradius_core::{ClientTable, Config, proxy};
 use xradius_proto::{Avp, Code, Dictionary, Value};
@@ -17,6 +17,7 @@ fn pki(dir: &Path) {
     let ca_key = KeyPair::generate().unwrap();
     let ca_cert = ca.self_signed(&ca_key).unwrap();
     std::fs::write(dir.join("ca.pem"), ca_cert.pem()).unwrap();
+    let issuer = Issuer::from_params(&ca, &ca_key);
     for (name, sans) in [
         ("server", vec!["127.0.0.1".to_string()]),
         ("client", vec!["client.test".to_string()]),
@@ -24,7 +25,7 @@ fn pki(dir: &Path) {
         let mut p = CertificateParams::new(sans).unwrap();
         p.distinguished_name.push(DnType::CommonName, name);
         let k = KeyPair::generate().unwrap();
-        let c = p.signed_by(&k, &ca_cert, &ca_key).unwrap();
+        let c = p.signed_by(&k, &issuer).unwrap();
         std::fs::write(dir.join(format!("{name}.pem")), c.pem()).unwrap();
         std::fs::write(dir.join(format!("{name}.key")), k.serialize_pem()).unwrap();
     }

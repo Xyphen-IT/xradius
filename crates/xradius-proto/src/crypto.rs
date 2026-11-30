@@ -1,6 +1,6 @@
 //! Authenticators, Message-Authenticator and attribute hiding (RFC 2865, 2866, 2868, 2869, 5176).
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use subtle::ConstantTimeEq;
 

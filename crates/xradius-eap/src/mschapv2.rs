@@ -2,7 +2,7 @@
 //! response, from a cleartext password or from an NT hash.
 
 use des::Des;
-use des::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+use des::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use md4::{Digest, Md4};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;
@@ -49,8 +49,8 @@ fn des_key(k: &[u8]) -> [u8; 8] {
 }
 
 fn des_encrypt(key7: &[u8], block: &[u8; 8]) -> [u8; 8] {
-    let cipher = Des::new(GenericArray::from_slice(&des_key(key7)));
-    let mut b = GenericArray::clone_from_slice(block);
+    let cipher = Des::new(&Array::from(des_key(key7)));
+    let mut b = Array::from(*block);
     cipher.encrypt_block(&mut b);
     b.into()
 }
