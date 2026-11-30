@@ -35,6 +35,7 @@ workspace = true
 [package.metadata.deb]
 name = "xradius"
 copyright = "Innovation Harbor B.V."
+maintainer = "Xyphen IT B.V. <consultancy@xyphen-it.nl>"
 section = "net"
 priority = "optional"
 depends = "$auto, adduser"
