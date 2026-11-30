@@ -18,16 +18,16 @@ xradius-lua = { path = "crates/xradius-lua" }
 xradius-eap = { path = "crates/xradius-eap" }
 
 thiserror = "2"
-hmac = "0.12"
-md-5 = "0.10"
+hmac = "0.13"
+md-5 = "0.11"
 subtle = "2.6"
 zeroize = { version = "1.8", features = ["derive"] }
-rand = "0.8"
+rand = "0.10"
 tokio = { version = "1.47", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "signal", "io-util", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1.2"
 ipnet = { version = "2.10", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 anyhow = "1"

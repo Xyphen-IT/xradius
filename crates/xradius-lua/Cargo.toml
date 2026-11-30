@@ -25,13 +25,13 @@ ipnet.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["query", "rustls"] }
 moka = { version = "0.12", features = ["sync"] }
 serde_json = "1"
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 deadpool-postgres = "0.14"
 bytes = "1"
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
-sha1 = "0.10"
+sha1 = "0.11"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
