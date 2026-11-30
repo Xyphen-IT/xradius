@@ -91,6 +91,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 Debian package (with [cargo-deb](https://github.com/kornelski/cargo-deb)):
 `cargo build --release && cargo deb -p xradiusd --no-build`.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions and
+[SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+
+## Commercial support
+
+Xyphen IT offers commercial support for xradius: deployment, integration with your
+switches and NetBox, custom policies and presets, and support contracts. Contact
+[consultancy@xyphen-it.nl](mailto:consultancy@xyphen-it.nl).
+
 ## License
 
 Copyright © Innovation Harbor B.V. Developed by Xyphen IT B.V.

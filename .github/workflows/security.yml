@@ -1,0 +1,31 @@
+name: security
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New RustSec advisories appear without a code change.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: rust, actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@v3
